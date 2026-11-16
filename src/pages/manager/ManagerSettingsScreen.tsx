@@ -10,10 +10,11 @@ import {
   Sunrise,
   Sun,
   Moon,
-  AlertTriangle,
+  Utensils,
+  Info,
 } from 'lucide-react';
 import { formatServingWindow } from '../../utils/timeFormat';
-import { getTodayDhaka } from '../../utils/dhakaDate';
+import { getTodayDhaka, addDays } from '../../utils/dhakaDate';
 import { clsx } from 'clsx';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../api/client';
@@ -42,7 +43,6 @@ export const ManagerSettingsScreen: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
 
   // Editable config state
-  const [carryForward, setCarryForward] = useState(true);
   const [sessionsConfig, setSessionsConfig] = useState<
     Array<{
       session: MealSession;
@@ -54,6 +54,20 @@ export const ManagerSettingsScreen: React.FC = () => {
     }>
   >([]);
   const [isSavingConfig, setIsSavingConfig] = useState(false);
+
+  // Manager Override Modal state
+  const [isOverrideModalOpen, setIsOverrideModalOpen] = useState(false);
+  const [overrideMemberId, setOverrideMemberId] = useState('');
+  const [overrideSession, setOverrideSession] = useState<MealSession>('LUNCH');
+  const [overrideStatus, setOverrideStatus] = useState<'ON' | 'OFF'>('ON');
+  const [overrideDateChoice, setOverrideDateChoice] = useState<'TODAY' | 'TOMORROW' | 'CUSTOM'>('TODAY');
+  const [overrideCustomDate, setOverrideCustomDate] = useState(getTodayDhaka());
+  const [isOverriding, setIsOverriding] = useState(false);
+  const [messMembers, setMessMembers] = useState<Array<{ id: string; userId: string; fullName: string; role: string }>>([]);
+
+  // Pending settlements state
+  const [pendingSettlements, setPendingSettlements] = useState<any[]>([]);
+  const [settlementLoading, setSettlementLoading] = useState(false);
 
   // Pause a day modal state
   const [isPauseModalOpen, setIsPauseModalOpen] = useState(false);
@@ -70,7 +84,6 @@ export const ManagerSettingsScreen: React.FC = () => {
   // Finalize Cycle Modal state
   const [isFinalizeModalOpen, setIsFinalizeModalOpen] = useState(false);
   const [isFinalizing, setIsFinalizing] = useState(false);
-  const [confirmForfeitSurplus, setConfirmForfeitSurplus] = useState(false);
 
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
@@ -90,7 +103,6 @@ export const ManagerSettingsScreen: React.FC = () => {
         `/messes/${activeMembership.messId}/config`
       );
       setConfig(configData);
-      setCarryForward(configData.defaultCarryForward);
       setSessionsConfig(
         configData.sessions.map((s) => ({
           session: s.session,
@@ -125,6 +137,21 @@ export const ManagerSettingsScreen: React.FC = () => {
         `/calculations/preview?messId=${activeMembership.messId}`
       );
       setCalculation(calcData);
+
+      // 4. Mess Members (for override modal)
+      try {
+        const membersData = await api.get<any[]>(`/messes/${activeMembership.messId}/members`);
+        setMessMembers(membersData);
+        if (membersData.length > 0) {
+          setOverrideMemberId(membersData[0].id || membersData[0].userId);
+        }
+      } catch {}
+
+      // 5. Pending Settlements
+      try {
+        const settlements = await api.get<any[]>(`/calculations/pending-settlements?messId=${activeMembership.messId}`);
+        setPendingSettlements(settlements);
+      } catch {}
     } catch (err: any) {
       console.error('Failed to load settings data:', err);
       setFeedback({
@@ -150,8 +177,7 @@ export const ManagerSettingsScreen: React.FC = () => {
     setIsSavingConfig(true);
     setFeedback(null);
     try {
-      const payload: DiningConfigDto = {
-        defaultCarryForward: carryForward,
+      const payload: any = {
         defaultBreakfastOn:
           sessionsConfig.find((s) => s.session === 'BREAKFAST')?.isEnabled ?? true,
         defaultLunchOn:
@@ -170,20 +196,81 @@ export const ManagerSettingsScreen: React.FC = () => {
       };
 
       await api.put(`/messes/${activeMembership.messId}/config`, payload);
-
       setFeedback({
         type: 'success',
-        message: 'Dining rules, session unit values, and cutoffs updated successfully!',
+        message: 'Dining configuration and session cutoffs updated successfully.',
       });
-      await fetchInitialData();
     } catch (err: any) {
-      console.error('Failed to save dining config:', err);
+      console.error('Failed to update config:', err);
       setFeedback({
         type: 'error',
-        message: err.message || 'Failed to update dining configuration',
+        message: err.message || 'Failed to save dining configuration.',
       });
     } finally {
       setIsSavingConfig(false);
+    }
+  };
+
+  const handleManagerOverride = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!overrideMemberId) return;
+    setIsOverriding(true);
+    setFeedback(null);
+    try {
+      let effectiveFrom: string;
+      if (overrideDateChoice === 'TODAY') {
+        effectiveFrom = getTodayDhaka();
+      } else if (overrideDateChoice === 'TOMORROW') {
+        effectiveFrom = addDays(getTodayDhaka(), 1);
+      } else {
+        effectiveFrom = overrideCustomDate;
+      }
+
+      await api.post('/meals/override', {
+        memberId: overrideMemberId,
+        session: overrideSession,
+        status: overrideStatus,
+        effectiveFrom,
+      });
+
+      setFeedback({
+        type: 'success',
+        message: `Successfully set ${overrideSession} to ${overrideStatus} starting ${effectiveFrom}.`,
+      });
+      setIsOverrideModalOpen(false);
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        message: err.message || 'Failed to override member meal.',
+      });
+    } finally {
+      setIsOverriding(false);
+    }
+  };
+
+  const handleSettleRefund = async (ledgerId: string) => {
+    setSettlementLoading(true);
+    try {
+      await api.post(`/calculations/settle-refund/${ledgerId}`, {});
+      setPendingSettlements((prev) => prev.filter((s) => s.id !== ledgerId));
+      setFeedback({ type: 'success', message: 'Refund marked as settled.' });
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err.message || 'Failed to settle refund.' });
+    } finally {
+      setSettlementLoading(false);
+    }
+  };
+
+  const handleCollectDue = async (ledgerId: string) => {
+    setSettlementLoading(true);
+    try {
+      await api.post(`/calculations/collect-due/${ledgerId}`, {});
+      setPendingSettlements((prev) => prev.filter((s) => s.id !== ledgerId));
+      setFeedback({ type: 'success', message: 'Due marked as collected.' });
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err.message || 'Failed to collect due.' });
+    } finally {
+      setSettlementLoading(false);
     }
   };
 
@@ -279,16 +366,14 @@ export const ManagerSettingsScreen: React.FC = () => {
     try {
       await api.post('/calculations/finalize', {
         messId: activeMembership.messId,
-        confirmForfeitSurplus,
       });
 
       setFeedback({
         type: 'success',
-        message: `Cycle #${activeCycle?.cycleNumber} finalized! Balance ledgers closed and Cycle #${(activeCycle?.cycleNumber || 1) + 1} initialized.`,
+        message: `Cycle #${activeCycle?.cycleNumber} finalized! Balance ledgers closed and refunds/dues generated.`,
       });
 
       setIsFinalizeModalOpen(false);
-      setConfirmForfeitSurplus(false);
       await fetchInitialData();
     } catch (err: any) {
       console.error('Finalization error:', err);
@@ -318,15 +403,27 @@ export const ManagerSettingsScreen: React.FC = () => {
           </p>
         </div>
 
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={fetchInitialData}
-          isLoading={isLoading}
-        >
-          <RefreshCw className="w-4 h-4 mr-1.5" />
-          Refresh
-        </Button>
+        <div className="flex items-center gap-2.5">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setIsOverrideModalOpen(true)}
+            className="border-terracotta text-terracotta hover:bg-terracotta-container/20 shadow-subtle"
+          >
+            <Utensils className="w-4 h-4 mr-1.5" />
+            Override Member Meal
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={fetchInitialData}
+            isLoading={isLoading}
+          >
+            <RefreshCw className="w-4 h-4 mr-1.5" />
+            Refresh
+          </Button>
+        </div>
       </div>
 
       {feedback && (
@@ -365,21 +462,17 @@ export const ManagerSettingsScreen: React.FC = () => {
                 </Button>
               </div>
 
-              {/* Carry Forward Switch */}
-              <div className="p-4 rounded-button bg-canvas-tint border border-slate-border flex items-center justify-between gap-4">
+              {/* Sticky Meal Policy Banner */}
+              <div className="p-4 rounded-button bg-canvas-tint border border-slate-border flex items-start gap-3">
+                <Info className="w-5 h-5 text-terracotta shrink-0 mt-0.5" />
                 <div>
                   <h4 className="text-sm font-bold text-slate-deep">
-                    Default Status Carry-Forward
+                    Sticky Meal State Policy
                   </h4>
-                  <p className="text-xs text-slate-muted mt-0.5">
-                    When enabled, if a student does not update their meal toggle before the cutoff time, their previous day's booking status (ON/OFF) automatically carries forward.
+                  <p className="text-xs text-slate-muted mt-0.5 leading-relaxed">
+                    Meal state is sticky per member and session (BREAKFAST, LUNCH, DINNER independently). When a member turns a meal ON or OFF, it stays in that state for all following days until changed. Cutoff times determine when members can alter today's meal; toggles after cutoff automatically apply starting tomorrow. Managers can override member meals at any time.
                   </p>
                 </div>
-                <ToggleSwitch
-                  checked={carryForward}
-                  onChange={setCarryForward}
-                  aria-label="Carry forward previous status"
-                />
               </div>
 
               {/* Session-by-Session Grid */}
@@ -669,6 +762,67 @@ export const ManagerSettingsScreen: React.FC = () => {
             </div>
           </Card>
 
+          {/* Pending Settlements Card */}
+          <Card className="p-6 border border-slate-border shadow-subtle space-y-4">
+            <div className="pb-3 border-b border-slate-border flex items-center justify-between">
+              <div>
+                <h3 className="font-display font-bold text-slate-deep text-base">
+                  Cycle Settlements
+                </h3>
+                <p className="text-xs text-slate-muted mt-0.5">
+                  Refunds due & outstanding dues from concluded cycles
+                </p>
+              </div>
+              <Badge variant={pendingSettlements.length > 0 ? 'warning' : 'neutral'} size="sm">
+                {pendingSettlements.length} Pending
+              </Badge>
+            </div>
+
+            {pendingSettlements.length === 0 ? (
+              <p className="text-xs text-slate-muted text-center py-4 bg-canvas-tint/40 rounded-card">
+                All cycle refunds and dues are settled.
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-60 overflow-y-auto divide-y divide-slate-border/50">
+                {pendingSettlements.map((item) => (
+                  <div key={item.id} className="pt-2 flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="font-bold text-slate-deep">{item.userFullName}</div>
+                      <div className="text-[10px] text-slate-muted">
+                        {item.entryType === 'REFUND_DUE' ? (
+                          <span className="text-emerald-700 font-bold">Refund Due: ৳{item.amount.toFixed(2)}</span>
+                        ) : (
+                          <span className="text-status-error font-bold">Due Collection: ৳{item.amount.toFixed(2)}</span>
+                        )}
+                      </div>
+                    </div>
+                    {item.entryType === 'REFUND_DUE' ? (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={settlementLoading}
+                        onClick={() => handleSettleRefund(item.id)}
+                        className="text-[11px] h-7 px-2 bg-emerald-600 hover:bg-emerald-700"
+                      >
+                        Mark Paid
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={settlementLoading}
+                        onClick={() => handleCollectDue(item.id)}
+                        className="text-[11px] h-7 px-2 border-terracotta text-terracotta"
+                      >
+                        Collect Due
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
           {/* Registered Paused Days List */}
           <Card className="p-6 border border-slate-border shadow-subtle space-y-3">
             <h4 className="font-display font-bold text-slate-deep text-sm">
@@ -859,52 +1013,31 @@ export const ManagerSettingsScreen: React.FC = () => {
           {(() => {
             const surplusMembers = calculation?.memberSummaries.filter((m) => m.netBalance > 0) || [];
             const totalSurplus = surplusMembers.reduce((sum, m) => sum + m.netBalance, 0);
-            const hasUncarriedSurplus = !carryForward && surplusMembers.length > 0;
+            const dueMembers = calculation?.memberSummaries.filter((m) => m.netBalance < 0) || [];
+            const totalDues = dueMembers.reduce((sum, m) => sum + Math.abs(m.netBalance), 0);
 
             return (
               <>
-                {hasUncarriedSurplus && (
-                  <div className="bg-amber-50 border-2 border-amber-300 rounded-card p-4 space-y-3">
-                    <div className="flex items-center gap-2 text-amber-900 font-bold text-xs uppercase tracking-wider">
-                      <AlertTriangle className="w-4 h-4 text-amber-700" />
-                      <span>Refund Commitment Required (Carry-Forward Disabled)</span>
-                    </div>
-                    <p className="text-xs text-amber-900 font-medium leading-relaxed">
-                      <strong>{surplusMembers.length} member{surplusMembers.length > 1 ? 's have' : ' has'}</strong> a positive balance totaling <strong>৳{totalSurplus.toFixed(2)}</strong> that will not carry forward to the new cycle.
-                    </p>
-                    <div className="text-[11px] text-amber-800 bg-white/70 p-2.5 rounded border border-amber-200 space-y-1">
-                      <div className="font-semibold text-amber-900">Affected members to refund offline:</div>
-                      <div className="max-h-24 overflow-y-auto space-y-1 divide-y divide-amber-100">
-                        {surplusMembers.map((m) => (
-                          <div key={m.userId} className="flex justify-between pt-1">
-                            <span>{m.fullName}:</span>
-                            <span className="font-bold text-amber-950">৳{m.netBalance.toFixed(2)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                    <label className="flex items-start gap-2.5 pt-1 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={confirmForfeitSurplus}
-                        onChange={(e) => setConfirmForfeitSurplus(e.target.checked)}
-                        className="mt-0.5 rounded border-amber-400 text-terracotta focus:ring-terracotta"
-                      />
-                      <span className="text-xs font-bold text-amber-950">
-                        I confirm I will refund ৳{totalSurplus.toFixed(2)} separately (cash/bKash) before proceeding.
-                      </span>
-                    </label>
+                <div className="bg-canvas-tint/70 border border-slate-border rounded-card p-4 space-y-2 text-xs">
+                  <div className="font-bold text-slate-deep">Automatic Cycle Settlements:</div>
+                  <div className="flex justify-between text-slate-muted">
+                    <span>Surplus Refunds Generated ({surplusMembers.length} members):</span>
+                    <span className="font-bold text-emerald-700">৳{totalSurplus.toFixed(2)}</span>
                   </div>
-                )}
+                  <div className="flex justify-between text-slate-muted">
+                    <span>Outstanding Dues Generated ({dueMembers.length} members):</span>
+                    <span className="font-bold text-status-error">৳{totalDues.toFixed(2)}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-muted pt-1">
+                    No deposits are carried into the new cycle. Ledger records are generated as PENDING and can be marked as settled/collected anytime from the settlements panel.
+                  </p>
+                </div>
 
                 <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-border">
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => {
-                      setIsFinalizeModalOpen(false);
-                      setConfirmForfeitSurplus(false);
-                    }}
+                    onClick={() => setIsFinalizeModalOpen(false)}
                     disabled={isFinalizing}
                   >
                     Cancel
@@ -914,7 +1047,6 @@ export const ManagerSettingsScreen: React.FC = () => {
                     size="sm"
                     onClick={handleFinalizeCycle}
                     isLoading={isFinalizing}
-                    disabled={hasUncarriedSurplus && !confirmForfeitSurplus}
                     className="shadow-level1"
                   >
                     Execute Finalization & Settle
@@ -924,6 +1056,114 @@ export const ManagerSettingsScreen: React.FC = () => {
             );
           })()}
         </div>
+      </Modal>
+
+      {/* Manager Meal Override Modal */}
+      <Modal
+        isOpen={isOverrideModalOpen}
+        onClose={() => setIsOverrideModalOpen(false)}
+        title="Manager Meal Override"
+        description="Override a member's sticky meal status immediately or for future dates (Audited)"
+      >
+        <form onSubmit={handleManagerOverride} className="space-y-4">
+          <Select
+            label="Target Member"
+            value={overrideMemberId}
+            onChange={(e) => setOverrideMemberId(e.target.value)}
+            options={messMembers.map((m) => ({
+              value: m.id || m.userId,
+              label: `${m.fullName} (${m.role})`,
+            }))}
+          />
+
+          <Select
+            label="Meal Session"
+            value={overrideSession}
+            onChange={(e) => setOverrideSession(e.target.value as MealSession)}
+            options={[
+              { value: 'BREAKFAST', label: 'Breakfast' },
+              { value: 'LUNCH', label: 'Lunch' },
+              { value: 'DINNER', label: 'Dinner' },
+            ]}
+          />
+
+          <Select
+            label="Override Status"
+            value={overrideStatus}
+            onChange={(e) => setOverrideStatus(e.target.value as 'ON' | 'OFF')}
+            options={[
+              { value: 'ON', label: 'ON (Allocate Meal)' },
+              { value: 'OFF', label: 'OFF (Cancel Meal)' },
+            ]}
+          />
+
+          <div>
+            <label className="block text-xs font-bold text-slate-deep mb-1">
+              Effective Starting From
+            </label>
+            <div className="grid grid-cols-3 gap-2 mb-2">
+              <button
+                type="button"
+                onClick={() => setOverrideDateChoice('TODAY')}
+                className={`py-2 text-xs font-bold rounded-lg border transition-all ${
+                  overrideDateChoice === 'TODAY'
+                    ? 'bg-terracotta text-white border-terracotta shadow-subtle'
+                    : 'bg-white text-slate-deep border-slate-border hover:bg-slate-50'
+                }`}
+              >
+                Today
+              </button>
+              <button
+                type="button"
+                onClick={() => setOverrideDateChoice('TOMORROW')}
+                className={`py-2 text-xs font-bold rounded-lg border transition-all ${
+                  overrideDateChoice === 'TOMORROW'
+                    ? 'bg-terracotta text-white border-terracotta shadow-subtle'
+                    : 'bg-white text-slate-deep border-slate-border hover:bg-slate-50'
+                }`}
+              >
+                Tomorrow
+              </button>
+              <button
+                type="button"
+                onClick={() => setOverrideDateChoice('CUSTOM')}
+                className={`py-2 text-xs font-bold rounded-lg border transition-all ${
+                  overrideDateChoice === 'CUSTOM'
+                    ? 'bg-terracotta text-white border-terracotta shadow-subtle'
+                    : 'bg-white text-slate-deep border-slate-border hover:bg-slate-50'
+                }`}
+              >
+                Specific Date
+              </button>
+            </div>
+            {overrideDateChoice === 'CUSTOM' && (
+              <Input
+                type="date"
+                value={overrideCustomDate}
+                onChange={(e) => setOverrideCustomDate(e.target.value)}
+              />
+            )}
+          </div>
+
+          <div className="pt-3 border-t border-slate-border flex items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setIsOverrideModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              isLoading={isOverriding}
+            >
+              Save Override
+            </Button>
+          </div>
+        </form>
       </Modal>
     </div>
   );

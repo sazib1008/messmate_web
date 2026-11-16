@@ -134,6 +134,27 @@ export interface DailyMealStatusDto {
   session: MealSession;
   status: MealStatus;
   unitValue: number;
+  currentStateToday?: MealStatus;
+  pendingState?: MealStatus | null;
+  effectiveFrom?: string;
+  isLocked?: boolean;
+  message?: string | null;
+  cutoffTime?: string;
+}
+
+export interface LedgerSettlementDto {
+  id: string;
+  userId: string;
+  userFullName: string;
+  userEmail: string;
+  cycleId: string;
+  entryType: 'REFUND_DUE' | 'DUES' | string;
+  amount: number;
+  status: string; // PENDING, SETTLED
+  description?: string;
+  settledById?: string;
+  settledAt?: string;
+  createdAt: string;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

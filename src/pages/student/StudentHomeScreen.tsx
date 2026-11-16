@@ -135,7 +135,6 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({
     setActionSuccess(null);
     try {
       const updated = await api.post<DailyMealStatusDto>('/meals/toggle', {
-        date: todayStr,
         session,
         status: newStatus ? 'ON' : 'OFF',
       });
@@ -145,7 +144,11 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({
         return [...filtered, updated];
       });
 
-      setActionSuccess(`${session} meal turned ${newStatus ? 'ON' : 'OFF'} successfully.`);
+      if (updated.message) {
+        setActionSuccess(updated.message);
+      } else {
+        setActionSuccess(`${session} meal set to ${newStatus ? 'ON' : 'OFF'}.`);
+      }
       setTimeout(() => setActionSuccess(null), 3500);
 
       // Refresh calculation in background
@@ -448,7 +451,7 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({
                   Today's Dining Sessions
                 </h2>
                 <p className="text-xs text-slate-muted mt-0.5">
-                  Toggle your bookings before the respective cutoff times
+                  Your meal stays ON/OFF until you change it. If you change it after the cutoff, it applies from tomorrow.
                 </p>
               </div>
               <button
@@ -485,6 +488,9 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({
 
                   const scheduledItem = getMenuItem(sessionKey);
                   const isCutoff = isSessionCutoffPassed(sessionConfig.cutoffTime, todayStr);
+                  const mealData = todayMeals.find((m) => m.session === sessionKey);
+                  const isMealOn = mealData ? (mealData.currentStateToday ? mealData.currentStateToday === 'ON' : mealData.status === 'ON') : true;
+                  const pendingState = mealData?.pendingState ?? null;
 
                   return (
                     <MealToggleCard
@@ -497,7 +503,9 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({
                         sessionConfig.session
                       )}
                       cutoffTime={formatTime12h(sessionConfig.cutoffTime)}
-                      isMealOn={isSessionOn(sessionKey)}
+                      isMealOn={isMealOn}
+                      pendingState={pendingState}
+                      isCutoffPassed={isCutoff}
                       onToggleMeal={(isOn) => handleToggleMeal(sessionKey, isOn)}
                       guestCount={guestCounts[sessionKey] || 0}
                       onGuestCountChange={(c) =>
@@ -509,7 +517,6 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({
                       }
                       menuItemName={scheduledItem ? scheduledItem.itemName : 'No dish scheduled yet'}
                       dietaryTags={scheduledItem?.dietaryTags || []}
-                      disabled={isCutoff}
                     />
                   );
                 })}
