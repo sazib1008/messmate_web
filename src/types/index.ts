@@ -22,12 +22,11 @@ export type PaymentMethod = 'CASH' | 'BKASH' | 'NAGAD' | 'BANK_TRANSFER' | 'OTHE
 
 export type DepositStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 
+export type MessPhase = 'SETUP' | 'ACTIVE' | 'PASSIVE';
+
 export type ExpenseCategory =
   | 'MEAL_VARIABLE'
-  | 'FIXED_OVERHEAD'
-  | 'INDIVIDUAL_DIRECT'
-  | 'AD_HOC_SPECIAL'
-  | 'OTHER';
+  | 'FIXED_OVERHEAD';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Auth & User
@@ -58,6 +57,11 @@ export interface MessMembership {
   role: UserRole;
   status: MembershipStatus;
   joinDate?: string;
+  messPhase?: MessPhase;
+  startDate?: string;
+  endDate?: string;
+  passiveStartDate?: string;
+  previousMessId?: string;
 }
 
 /** A pending join request returned from backend on login/me */
@@ -92,17 +96,18 @@ export interface MealDto {
   memberCount: number;
   currentCycleNumber: number;
   currentCycleStatus: string;
+  messPhase?: MessPhase;
+  startDate?: string;
+  endDate?: string;
+  passiveStartDate?: string;
+  previousMessId?: string;
 }
 
 export interface MealCodeVerificationResponse {
   mealId: string;
   name: string;
   code: string;
-  address?: string;
-  ownerName: string;
-  memberCount: number;
-  currentCycleNumber: number;
-  currentCycleStatus: string;
+  valid?: boolean;
 }
 
 export interface MealJoinRequestDto {
@@ -134,6 +139,27 @@ export interface DailyMealStatusDto {
   session: MealSession;
   status: MealStatus;
   unitValue: number;
+  currentStateToday?: MealStatus;
+  pendingState?: MealStatus | null;
+  effectiveFrom?: string;
+  isLocked?: boolean;
+  message?: string | null;
+  cutoffTime?: string;
+}
+
+export interface LedgerSettlementDto {
+  id: string;
+  userId: string;
+  userFullName: string;
+  userEmail: string;
+  cycleId: string;
+  entryType: 'REFUND_DUE' | 'DUES' | string;
+  amount: number;
+  status: string; // PENDING, SETTLED
+  description?: string;
+  settledById?: string;
+  settledAt?: string;
+  createdAt: string;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -197,16 +223,17 @@ export interface ReviewDepositRequest {
 
 export interface ExpenseDto {
   id: string;
-  category: ExpenseCategory;
+  category: ExpenseCategory | string;
   title: string;
   amount: number;
   expenseDate: string;
   receiptUrl?: string | null;
   recordedByName: string;
   notes?: string | null;
-  targetMemberId?: string | null;
-  targetMemberName?: string | null;
-  participantIds?: string[];
+  correctsExpenseId?: string | null;
+  correctedExpenseTitle?: string | null;
+  isCorrection?: boolean;
+  reason?: string | null;
 }
 
 export interface CreateExpenseRequest {
@@ -216,8 +243,8 @@ export interface CreateExpenseRequest {
   expenseDate: string;
   receiptUrl?: string;
   notes?: string;
-  targetMemberId?: string | null;
-  participantIds?: string[];
+  correctsExpenseId?: string | null;
+  reason?: string | null;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -237,6 +264,7 @@ export interface MemberDto {
   role: UserRole;
   status: MembershipStatus;
   joinDate: string;
+  leaveDate?: string;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -278,21 +306,19 @@ export interface MemberSummaryDto {
   mealCost: number;
   guestCost: number;
   fixedOverheadCost?: number;
-  individualDirectCost?: number;
-  adHocSpecialCost?: number;
   totalCost: number;
   totalDeposits: number;
   netBalance: number;
   hasNegativeBalance: boolean;
   prorated: boolean;
+  divisorN?: number;
+  removedMemberCount?: number;
 }
 
 export interface CalculationPreviewDto {
   totalExpenses: number;
   mealVariableExpenses?: number;
   fixedOverheadExpenses?: number;
-  individualDirectExpenses?: number;
-  adHocSpecialExpenses?: number;
   totalMemberUnits: number;
   totalGuestUnits: number;
   totalCountedUnits: number;
@@ -301,6 +327,8 @@ export interface CalculationPreviewDto {
   final: boolean;
   isRateVolatile?: boolean;
   volatilityReason?: string;
+  divisorN?: number;
+  removedMemberCount?: number;
 }
 
 export interface ActiveCycleDto {
@@ -312,6 +340,8 @@ export interface ActiveCycleDto {
   countedActiveDays: number;
   scheduledEndDate: string;
   status: string;
+  messPhase?: MessPhase;
+  passiveStartDate?: string;
   pausedDays: Array<{
     id?: string;
     date: string;

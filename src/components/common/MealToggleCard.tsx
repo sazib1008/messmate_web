@@ -14,12 +14,16 @@ export interface MealToggleCardProps {
   onToggleMeal: (isOn: boolean) => void;
   guestCount: number;
   onGuestCountChange: (count: number) => void;
+  onBookGuestMeals?: () => void;
+  isBookingGuests?: boolean;
   notes?: string;
   onNotesChange?: (notes: string) => void;
   menuItemName?: string;
   dietaryTags?: string[];
   disabled?: boolean;
   className?: string;
+  pendingState?: 'ON' | 'OFF' | null;
+  isCutoffPassed?: boolean;
 }
 
 export const MealToggleCard: React.FC<MealToggleCardProps> = ({
@@ -31,13 +35,20 @@ export const MealToggleCard: React.FC<MealToggleCardProps> = ({
   onToggleMeal,
   guestCount,
   onGuestCountChange,
+  onBookGuestMeals,
+  isBookingGuests = false,
   notes,
   onNotesChange,
   menuItemName,
   dietaryTags = [],
   disabled = false,
   className,
+  pendingState,
+  isCutoffPassed = false,
 }) => {
+  // If there is a pending state for tomorrow, the toggle switch reflects what will be active tomorrow
+  const displayToggleOn = pendingState !== undefined && pendingState !== null ? pendingState === 'ON' : isMealOn;
+
   return (
     <div
       className={twMerge(
@@ -81,7 +92,7 @@ export const MealToggleCard: React.FC<MealToggleCardProps> = ({
 
         {/* Master ON/OFF Switch */}
         <div className="flex items-center gap-2">
-          {disabled && (
+          {isCutoffPassed && (
             <span className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200/80 px-2 py-0.5 rounded-full">
               Cutoff Passed
             </span>
@@ -89,18 +100,39 @@ export const MealToggleCard: React.FC<MealToggleCardProps> = ({
           <span
             className={clsx(
               'text-xs font-bold uppercase tracking-wider',
-              isMealOn ? 'text-terracotta' : 'text-slate-muted'
+              displayToggleOn ? 'text-terracotta' : 'text-slate-muted'
             )}
           >
-            {isMealOn ? 'ON' : 'OFF'}
+            {displayToggleOn ? 'ON' : 'OFF'}
           </span>
           <ToggleSwitch
-            checked={isMealOn}
+            checked={displayToggleOn}
             onChange={onToggleMeal}
             disabled={disabled}
             size="md"
           />
         </div>
+      </div>
+
+      {/* Sticky status details */}
+      <div className="mt-3 pt-2.5 border-t border-slate-border/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-1.5">
+          <span className="text-slate-muted">Today:</span>
+          <span className={clsx('font-bold', isMealOn ? 'text-terracotta' : 'text-slate-deep')}>
+            {isMealOn ? 'ON' : 'OFF'}
+          </span>
+          {isCutoffPassed && <span className="text-[10px] text-slate-muted">(Locked)</span>}
+        </div>
+
+        {pendingState ? (
+          <div className="flex items-center gap-1.5 px-2 py-0.5 bg-amber-50 rounded-md border border-amber-200 text-amber-900 text-[11px]">
+            <span className="font-medium">Tomorrow:</span>
+            <span className="font-bold">{pendingState}</span>
+            <span className="text-amber-700 text-[10px]">(Pending)</span>
+          </div>
+        ) : isCutoffPassed ? (
+          <span className="text-[11px] text-slate-muted italic">Changes apply from tomorrow</span>
+        ) : null}
       </div>
 
       {/* Menu & Dietary tags if provided */}
@@ -157,6 +189,16 @@ export const MealToggleCard: React.FC<MealToggleCardProps> = ({
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
+          {onBookGuestMeals && guestCount > 0 && (
+            <button
+              type="button"
+              onClick={onBookGuestMeals}
+              disabled={disabled || isBookingGuests}
+              className="ml-1 px-2.5 h-7 rounded-full bg-terracotta text-white text-[11px] font-bold hover:opacity-90 disabled:opacity-50 transition-all"
+            >
+              {isBookingGuests ? 'Booking...' : 'Book'}
+            </button>
+          )}
         </div>
       </div>
 

@@ -61,13 +61,6 @@ export const JoinMealFlow: React.FC<Props> = ({ onBack, onRequestSubmitted }) =>
     }
   };
 
-  const cycleStatusColor = (status: string) => {
-    if (status === 'ACTIVE') return 'text-green-600 bg-green-50';
-    if (status === 'EXPIRING') return 'text-amber-600 bg-amber-50';
-    if (status === 'COMPLETED') return 'text-slate-500 bg-slate-50';
-    return 'text-slate-600 bg-slate-50';
-  };
-
   // ─── Success ───
   if (step === 'success' && joinRequest) {
     return (
@@ -140,28 +133,14 @@ export const JoinMealFlow: React.FC<Props> = ({ onBack, onRequestSubmitted }) =>
               </div>
               <div className="flex-1 min-w-0">
                 <h2 className="font-display font-bold text-lg text-slate-deep truncate">{verifiedMeal.name}</h2>
-                {verifiedMeal.address && (
-                  <p className="text-xs text-slate-muted truncate">{verifiedMeal.address}</p>
-                )}
                 <div className="flex items-center gap-2 mt-2 flex-wrap">
                   <span className="text-xs font-bold text-terracotta bg-terracotta-container px-2 py-0.5 rounded-full tracking-wide">
                     {verifiedMeal.code}
                   </span>
-                  <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${cycleStatusColor(verifiedMeal.currentCycleStatus)}`}>
-                    Cycle #{verifiedMeal.currentCycleNumber} · {verifiedMeal.currentCycleStatus}
+                  <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                    Verified Group
                   </span>
                 </div>
-              </div>
-            </div>
-
-            <div className="mt-4 pt-4 border-t border-slate-border grid grid-cols-2 gap-4 text-center">
-              <div>
-                <p className="text-lg font-extrabold text-slate-deep">{verifiedMeal.memberCount}</p>
-                <p className="text-xs text-slate-muted">Active Members</p>
-              </div>
-              <div>
-                <p className="text-sm font-bold text-slate-deep truncate">{verifiedMeal.ownerName}</p>
-                <p className="text-xs text-slate-muted">Meal Owner</p>
               </div>
             </div>
           </div>

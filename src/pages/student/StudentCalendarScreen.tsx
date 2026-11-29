@@ -3,7 +3,6 @@ import {
   Calendar as CalendarIcon,
   ChevronLeft,
   ChevronRight,
-  Layers,
   Info,
   Check,
   X,
@@ -18,7 +17,7 @@ import type {
   MealSession,
   DiningConfigDto,
 } from '../../types';
-import { Button, Modal, Select, Alert, Skeleton } from '../../components/common';
+import { Alert, Skeleton } from '../../components/common';
 import { getActiveSessionList, isSessionCutoffPassed } from '../../utils/sessionUtils';
 import { getTodayDhaka, addDays } from '../../utils/dhakaDate';
 
@@ -30,14 +29,7 @@ export const StudentCalendarScreen: React.FC = () => {
   const [mealStatuses, setMealStatuses] = useState<DailyMealStatusDto[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [startDateOffset, setStartDateOffset] = useState(0); // 0 = current week window
-  const [isBulkModalOpen, setIsBulkModalOpen] = useState(false);
   const [actionAlert, setActionAlert] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
-
-  // Bulk modal states
-  const [bulkDaysCount, setBulkDaysCount] = useState('7');
-  const [bulkSession, setBulkSession] = useState<'ALL' | MealSession>('ALL');
-  const [bulkStatus, setBulkStatus] = useState<'ON' | 'OFF'>('OFF');
-  const [bulkLoading, setBulkLoading] = useState(false);
 
   // Calculate 7-day display window starting from Asia/Dhaka today.
   // MUST NOT use new Date().toISOString() — that gives UTC, one day behind pre-6 AM Dhaka.
@@ -92,30 +84,30 @@ export const StudentCalendarScreen: React.FC = () => {
 
   const getMealStatus = (dateStr: string, session: MealSession): boolean => {
     const found = mealStatuses.find((m) => m.date === dateStr && m.session === session);
-    return found ? found.status === 'ON' : true; // default ON
+    return found ? found.status === 'ON' : false; // Trust server response
   };
 
   const isDateInPast = (dateStr: string) => dateStr < getTodayDhaka();
 
-  const handleToggle = async (dateStr: string, session: MealSession, currOn: boolean) => {
+  const handleToggleToday = async (session: MealSession, currOn: boolean) => {
     const newStatus = currOn ? 'OFF' : 'ON';
     setActionAlert(null);
     try {
       const updated = await api.post<DailyMealStatusDto>('/meals/toggle', {
-        date: dateStr,
         session,
         status: newStatus,
       });
 
       setMealStatuses((prev) => {
-        const filtered = prev.filter((m) => !(m.date === dateStr && m.session === session));
+        const filtered = prev.filter((m) => !(m.date === getTodayDhaka() && m.session === session));
         return [...filtered, updated];
       });
 
       setActionAlert({
         type: 'success',
-        message: `${dateStr} ${session} updated to ${newStatus}.`,
+        message: updated.message || `Meal ${session} updated to ${newStatus}.`,
       });
+      fetchCalendarData();
       setTimeout(() => setActionAlert(null), 3000);
     } catch (err: any) {
       setActionAlert({
@@ -126,51 +118,6 @@ export const StudentCalendarScreen: React.FC = () => {
   };
 
   const activeSessions = getActiveSessionList(diningConfig);
-
-  const handleBulkToggle = async () => {
-    setBulkLoading(true);
-    setActionAlert(null);
-
-    try {
-      const daysToUpdate = parseInt(bulkDaysCount, 10) || 3;
-      const sessionsToUpdate: MealSession[] =
-        bulkSession === 'ALL'
-          ? (activeSessions.map((s) => s.session as MealSession))
-          : [bulkSession];
-
-      let updatedCount = 0;
-      for (let i = 1; i <= daysToUpdate; i++) {
-        const dateStr = addDays(getTodayDhaka(), i);
-
-        // Skip paused days
-        if (isPausedDay(dateStr)) continue;
-
-        for (const sess of sessionsToUpdate) {
-          try {
-            await api.post('/meals/toggle', {
-              date: dateStr,
-              session: sess,
-              status: bulkStatus,
-            });
-            updatedCount++;
-          } catch {
-            // ignore individual past cutoffs
-          }
-        }
-      }
-
-      setIsBulkModalOpen(false);
-      setActionAlert({
-        type: 'success',
-        message: `Bulk plan updated: ${updatedCount} meal sessions set to ${bulkStatus}.`,
-      });
-      fetchCalendarData();
-    } catch (err: any) {
-      setActionAlert({ type: 'error', message: err.message || 'Bulk planning failed.' });
-    } finally {
-      setBulkLoading(false);
-    }
-  };
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-8 pt-6 sm:pt-8 space-y-8">
@@ -187,20 +134,11 @@ export const StudentCalendarScreen: React.FC = () => {
             Student Meal Calendar
           </h1>
           <p className="text-xs sm:text-sm text-slate-muted font-body mt-0.5">
-            Plan your daily attendance ahead of time or bulk-toggle meals for weekend trips
+            Weekly dining schedule. Your meal status is sticky and carries forward automatically until toggled from your Dashboard.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <Button
-            variant="outline"
-            size="md"
-            onClick={() => setIsBulkModalOpen(true)}
-            icon={<Layers className="w-4 h-4" />}
-          >
-            Bulk Planning
-          </Button>
-
           {/* Week window pagination */}
           <div className="flex items-center bg-white rounded-button border border-slate-border shadow-subtle p-1">
             <button
@@ -349,18 +287,29 @@ export const StudentCalendarScreen: React.FC = () => {
                               </span>
                             </div>
 
-                            <button
-                              type="button"
-                              disabled={isLocked}
-                              onClick={() => !isLocked && handleToggle(dateStr, session, isOn)}
-                              className={`w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs transition-all tactile-btn ${
-                                isOn
-                                  ? 'bg-terracotta text-white shadow-subtle'
-                                  : 'bg-slate-200 text-slate-muted hover:bg-slate-300'
-                              } ${isLocked ? 'pointer-events-none' : ''}`}
-                            >
-                              {isOn ? <Check className="w-3.5 h-3.5" /> : <X className="w-3.5 h-3.5" />}
-                            </button>
+                            {isToday ? (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleToday(session, isOn)}
+                                className={`w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs transition-all tactile-btn ${
+                                  isOn
+                                    ? 'bg-terracotta text-white shadow-subtle'
+                                    : 'bg-slate-200 text-slate-muted hover:bg-slate-300'
+                                }`}
+                              >
+                                {isOn ? <Check className="w-3.5 h-3.5" /> : <X className="w-3.5 h-3.5" />}
+                              </button>
+                            ) : (
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                  isOn
+                                    ? 'bg-terracotta/15 text-terracotta'
+                                    : 'bg-slate-100 text-slate-muted'
+                                }`}
+                              >
+                                {isOn ? 'ON' : 'OFF'}
+                              </span>
+                            )}
                           </div>
                         );
                       })
@@ -376,8 +325,10 @@ export const StudentCalendarScreen: React.FC = () => {
                     </span>
                   ) : paused ? (
                     <span className="text-status-warning font-semibold">No charge</span>
+                  ) : isToday ? (
+                    <span className="text-terracotta font-bold">Active Today</span>
                   ) : (
-                    <span className="text-sage font-bold">Editable</span>
+                    <span className="text-sage font-medium">Sticky Status</span>
                   )}
                 </div>
               </div>
@@ -385,73 +336,6 @@ export const StudentCalendarScreen: React.FC = () => {
           })}
         </div>
       )}
-
-      {/* Bulk Planning Modal */}
-      <Modal
-        isOpen={isBulkModalOpen}
-        onClose={() => setIsBulkModalOpen(false)}
-        title="Bulk Meal Booking Planner"
-        description="Schedule upcoming days (e.g. turning meals OFF for a weekend trip)"
-      >
-        <div className="space-y-4">
-          <Select
-            label="Apply for Next"
-            value={bulkDaysCount}
-            onChange={(e) => setBulkDaysCount(e.target.value)}
-            options={[
-              { value: '2', label: 'Next 2 Days (Upcoming Weekend)' },
-              { value: '3', label: 'Next 3 Days (Long Weekend)' },
-              { value: '5', label: 'Next 5 Days (Midterm Week)' },
-              { value: '7', label: 'Next 7 Days (Full Week)' },
-            ]}
-          />
-
-          <Select
-            label="Target Session"
-            value={bulkSession}
-            onChange={(e) => setBulkSession(e.target.value as any)}
-            options={[
-              {
-                value: 'ALL',
-                label: `All Active Sessions (${activeSessions.map((s) => s.session.charAt(0) + s.session.slice(1).toLowerCase()).join(', ') || 'None'})`,
-              },
-              ...activeSessions.map((s) => ({
-                value: s.session,
-                label: `${s.session.charAt(0) + s.session.slice(1).toLowerCase()} Only`,
-              })),
-            ]}
-          />
-
-          <Select
-            label="Desired Meal Status"
-            value={bulkStatus}
-            onChange={(e) => setBulkStatus(e.target.value as any)}
-            options={[
-              { value: 'OFF', label: 'Turn OFF (Skip Dining)' },
-              { value: 'ON', label: 'Turn ON (Active Booking)' },
-            ]}
-          />
-
-          <div className="pt-2 flex justify-end gap-2">
-            <Button
-              variant="outline"
-              size="md"
-              onClick={() => setIsBulkModalOpen(false)}
-              disabled={bulkLoading}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="primary"
-              size="md"
-              onClick={handleBulkToggle}
-              isLoading={bulkLoading}
-            >
-              Apply Bulk Changes
-            </Button>
-          </div>
-        </div>
-      </Modal>
     </div>
   );
 };

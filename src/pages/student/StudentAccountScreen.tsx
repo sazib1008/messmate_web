@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { clsx } from 'clsx';
 import {
   Wallet,
   PlusCircle,
@@ -10,6 +11,7 @@ import {
   TrendingDown,
   ChevronDown,
   ChevronUp,
+  LogOut,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../api/client';
@@ -18,7 +20,6 @@ import type {
   CalculationPreviewDto,
   PaymentMethod,
   ExpenseDto,
-  ExpenseCategory,
 } from '../../types';
 import {
   Button,
@@ -38,7 +39,7 @@ export interface StudentAccountScreenProps {
 
 // ── Expense category labels & colours ────────────────────────────────────────
 const CATEGORY_META: Record<
-  ExpenseCategory,
+  string,
   { label: string; colour: string; bg: string }
 > = {
   MEAL_VARIABLE: {
@@ -51,27 +52,12 @@ const CATEGORY_META: Record<
     colour: 'text-blue-700',
     bg: 'bg-blue-50',
   },
-  INDIVIDUAL_DIRECT: {
-    label: 'Individual Direct',
-    colour: 'text-purple-700',
-    bg: 'bg-purple-50',
-  },
-  AD_HOC_SPECIAL: {
-    label: 'Ad-Hoc Special',
-    colour: 'text-amber-700',
-    bg: 'bg-amber-50',
-  },
-  OTHER: {
-    label: 'Other (Ad-Hoc Split)',
-    colour: 'text-amber-700',
-    bg: 'bg-amber-50',
-  },
 };
 
 export const StudentAccountScreen: React.FC<StudentAccountScreenProps> = ({
   initialOpenDepositModal = false,
 }) => {
-  const { user, activeMembership } = useAuth();
+  const { user, activeMembership, refreshUser } = useAuth();
 
   const [calculation, setCalculation] = useState<CalculationPreviewDto | null>(null);
   const [deposits, setDeposits] = useState<DepositDto[]>([]);
@@ -85,10 +71,14 @@ export const StudentAccountScreen: React.FC<StudentAccountScreenProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [alertInfo, setAlertInfo] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [expensesExpanded, setExpensesExpanded] = useState(true);
+  const [isLeaveModalOpen, setIsLeaveModalOpen] = useState(false);
+  const [leaveReason, setLeaveReason] = useState('');
+  const [isLeaving, setIsLeaving] = useState(false);
 
-  const fetchAccountData = async () => {
-    if (!activeMembership) return;
-    const messId = activeMembership.messId;
+  const messId = activeMembership?.messId;
+
+  const fetchAccountData = useCallback(async () => {
+    if (!messId) return;
     setIsLoading(true);
     try {
       // 1. Fetch calculation preview
@@ -113,13 +103,11 @@ export const StudentAccountScreen: React.FC<StudentAccountScreenProps> = ({
     } finally {
       setIsLoading(false);
     }
-  };
-
-  const messId = activeMembership?.messId;
+  }, [messId]);
 
   useEffect(() => {
     fetchAccountData();
-  }, [messId]);
+  }, [fetchAccountData]);
 
   useEffect(() => {
     if (alertInfo) {
@@ -128,8 +116,38 @@ export const StudentAccountScreen: React.FC<StudentAccountScreenProps> = ({
     }
   }, [alertInfo]);
 
-  const mySummary = calculation?.memberSummaries.find((m) => m.userId === user?.id);
+  const mySummary = useMemo(
+    () => calculation?.memberSummaries.find((m) => m.userId === user?.id),
+    [calculation, user?.id]
+  );
   const isRateVolatile = calculation?.isRateVolatile || (!calculation?.final && (calculation?.totalCountedUnits ?? 0) < 15);
+  const messPhase = activeMembership?.messPhase ?? 'ACTIVE';
+  const isManagerOrOwner = activeMembership?.role === 'OWNER' || activeMembership?.role === 'PRIMARY_MANAGER' || activeMembership?.role === 'MANAGER';
+  const canSelfLeave = messPhase === 'ACTIVE' && !isManagerOrOwner;
+
+  const handleLeaveMess = async () => {
+    if (!messId) return;
+    setIsLeaving(true);
+    setAlertInfo(null);
+    try {
+      const q = leaveReason.trim() ? `?reason=${encodeURIComponent(leaveReason.trim())}` : '';
+      await api.post(`/messes/${messId}/leave${q}`, {});
+      setIsLeaveModalOpen(false);
+      setAlertInfo({
+        type: 'success',
+        message: 'Leave scheduled effective tomorrow. Today\'s meals remain intact.',
+      });
+      await refreshUser();
+      await fetchAccountData();
+    } catch (err: any) {
+      setAlertInfo({
+        type: 'error',
+        message: err.message || 'Unable to leave mess right now.',
+      });
+    } finally {
+      setIsLeaving(false);
+    }
+  };
 
   const handleSubmitDeposit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -351,47 +369,27 @@ export const StudentAccountScreen: React.FC<StudentAccountScreenProps> = ({
                   </span>
                 </div>
 
-                {(mySummary?.fixedOverheadCost ?? 0) > 0 && (
-                  <div className="p-3.5 bg-blue-50/50 rounded-input flex items-center justify-between">
-                    <div>
-                      <span className="text-blue-900 block font-medium">Fixed Overhead Share (1/N)</span>
-                      <span className="text-[11px] text-blue-700/80">
-                        Cook salary, utilities, gas, Wi-Fi
-                      </span>
-                    </div>
-                    <span className="font-display font-bold text-status-error">
-                      - ৳ {(mySummary?.fixedOverheadCost ?? 0).toFixed(2)}
+                <div className="p-3.5 bg-blue-50/50 rounded-input flex items-center justify-between">
+                  <div>
+                    <span className="text-blue-900 block font-medium">
+                      Fixed Overhead Share (1/N)
+                      {(calculation?.divisorN ?? mySummary?.divisorN) ? (
+                        <span className="ml-1 text-xs font-semibold text-blue-800">
+                          — N = {calculation?.divisorN ?? mySummary?.divisorN}
+                          {((calculation?.removedMemberCount ?? mySummary?.removedMemberCount) ?? 0) > 0
+                            ? ` (including ${calculation?.removedMemberCount ?? mySummary?.removedMemberCount} removed member${((calculation?.removedMemberCount ?? mySummary?.removedMemberCount) ?? 0) > 1 ? 's' : ''})`
+                            : ''}
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="text-[11px] text-blue-700/80">
+                      Cook salary, utilities, gas, Wi-Fi, feasts &amp; picnics
                     </span>
                   </div>
-                )}
-
-                {(mySummary?.individualDirectCost ?? 0) > 0 && (
-                  <div className="p-3.5 bg-purple-50/50 rounded-input flex items-center justify-between">
-                    <div>
-                      <span className="text-purple-900 block font-medium">Individual Direct Charges</span>
-                      <span className="text-[11px] text-purple-700/80">
-                        Room rent, private penalties, direct charges
-                      </span>
-                    </div>
-                    <span className="font-display font-bold text-status-error">
-                      - ৳ {(mySummary?.individualDirectCost ?? 0).toFixed(2)}
-                    </span>
-                  </div>
-                )}
-
-                {(mySummary?.adHocSpecialCost ?? 0) > 0 && (
-                  <div className="p-3.5 bg-amber-50/50 rounded-input flex items-center justify-between">
-                    <div>
-                      <span className="text-amber-900 block font-medium">Ad-Hoc Special Events Share</span>
-                      <span className="text-[11px] text-amber-700/80">
-                        Feasts, BBQ, special utensil repairs
-                      </span>
-                    </div>
-                    <span className="font-display font-bold text-status-error">
-                      - ৳ {(mySummary?.adHocSpecialCost ?? 0).toFixed(2)}
-                    </span>
-                  </div>
-                )}
+                  <span className="font-display font-bold text-status-error">
+                    - ৳ {(mySummary?.fixedOverheadCost ?? 0).toFixed(2)}
+                  </span>
+                </div>
 
                 <div className="p-4 bg-slate-50 rounded-input border border-slate-border flex items-center justify-between font-bold">
                   <span className="text-slate-deep">Calculated Net Balance</span>
@@ -403,6 +401,21 @@ export const StudentAccountScreen: React.FC<StudentAccountScreenProps> = ({
                     ৳ {mySummary?.netBalance.toFixed(2) || '0.00'}
                   </span>
                 </div>
+
+                {canSelfLeave && (
+                  <div className="pt-2 flex justify-end">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setIsLeaveModalOpen(true)}
+                      className="border-red-200 text-red-600 hover:bg-red-50"
+                    >
+                      <LogOut className="w-3.5 h-3.5 mr-1.5" />
+                      Leave Mess (Effective Tomorrow)
+                    </Button>
+                  </div>
+                )}
               </div>
             )}
           </CardContent>
@@ -451,7 +464,7 @@ export const StudentAccountScreen: React.FC<StudentAccountScreenProps> = ({
               {/* Category summary chips */}
               {!isLoading && expenses.length > 0 && (
                 <div className="flex flex-wrap gap-2 mt-4">
-                  {(Object.keys(expenseTotals) as ExpenseCategory[]).map((cat) => {
+                  {Object.keys(expenseTotals).map((cat) => {
                     const meta = CATEGORY_META[cat] || CATEGORY_META.MEAL_VARIABLE;
                     return (
                       <span
@@ -484,18 +497,28 @@ export const StudentAccountScreen: React.FC<StudentAccountScreenProps> = ({
                   {/* Mobile Expense Cards (< md) */}
                   <div className="md:hidden space-y-3 mt-4">
                     {expenses.map((exp) => {
+                      const isCorr = exp.isCorrection || !!exp.correctsExpenseId || exp.amount < 0;
                       const meta = CATEGORY_META[exp.category] || CATEGORY_META.MEAL_VARIABLE;
                       return (
                         <div
                           key={exp.id}
-                          className="bg-canvas-tint/40 border border-slate-border/80 rounded-card p-3.5 shadow-subtle flex flex-col gap-2"
+                          className={clsx(
+                            'border rounded-card p-3.5 shadow-subtle flex flex-col gap-2',
+                            isCorr ? 'bg-rose-50/30 border-rose-200' : 'bg-canvas-tint/40 border-slate-border/80'
+                          )}
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span
-                              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${meta.bg} ${meta.colour}`}
-                            >
-                              {meta.label}
-                            </span>
+                            {isCorr ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-300">
+                                CORRECTION
+                              </span>
+                            ) : (
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${meta.bg} ${meta.colour}`}
+                              >
+                                {meta.label}
+                              </span>
+                            )}
                             <span className="text-xs text-slate-muted">
                               {new Date(exp.expenseDate).toLocaleDateString('en-US', {
                                 month: 'short',
@@ -510,14 +533,24 @@ export const StudentAccountScreen: React.FC<StudentAccountScreenProps> = ({
                               <h5 className="font-semibold text-sm text-slate-deep leading-tight">
                                 {exp.title}
                               </h5>
+                              {isCorr && (
+                                <p className="text-[11px] font-semibold text-rose-700 mt-0.5">
+                                  Corrects: {exp.correctedExpenseTitle || 'Original purchase'}
+                                </p>
+                              )}
                               {exp.notes && (
                                 <p className="text-[11px] text-slate-muted mt-0.5 italic">
                                   {exp.notes}
                                 </p>
                               )}
                             </div>
-                            <span className="font-display font-bold text-sm text-slate-deep shrink-0">
-                              ৳ {exp.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                            <span
+                              className={clsx(
+                                'font-display font-bold text-sm shrink-0',
+                                isCorr ? 'text-rose-700' : 'text-slate-deep'
+                              )}
+                            >
+                              {isCorr ? '-' : ''}৳ {Math.abs(exp.amount).toLocaleString('en-US', { minimumFractionDigits: 2 })}
                             </span>
                           </div>
                         </div>
@@ -548,9 +581,16 @@ export const StudentAccountScreen: React.FC<StudentAccountScreenProps> = ({
                       </thead>
                       <tbody className="divide-y divide-slate-border/40">
                         {expenses.map((exp) => {
+                          const isCorr = exp.isCorrection || !!exp.correctsExpenseId || exp.amount < 0;
                           const meta = CATEGORY_META[exp.category] || CATEGORY_META.MEAL_VARIABLE;
                           return (
-                            <tr key={exp.id} className="hover:bg-canvas-tint/30 transition-colors">
+                            <tr
+                              key={exp.id}
+                              className={clsx(
+                                'transition-colors',
+                                isCorr ? 'bg-rose-50/25 hover:bg-rose-50/40' : 'hover:bg-canvas-tint/30'
+                              )}
+                            >
                               <td className="py-3.5 px-3 font-semibold text-slate-deep whitespace-nowrap">
                                 {new Date(exp.expenseDate).toLocaleDateString('en-US', {
                                   month: 'short',
@@ -559,22 +599,38 @@ export const StudentAccountScreen: React.FC<StudentAccountScreenProps> = ({
                                 })}
                               </td>
                               <td className="py-3.5 px-3">
-                                <span
-                                  className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${meta.bg} ${meta.colour}`}
-                                >
-                                  {meta.label}
-                                </span>
+                                {isCorr ? (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-300">
+                                    CORRECTION
+                                  </span>
+                                ) : (
+                                  <span
+                                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${meta.bg} ${meta.colour}`}
+                                  >
+                                    {meta.label}
+                                  </span>
+                                )}
                               </td>
                               <td className="py-3.5 px-3">
                                 <span className="font-medium text-slate-deep">{exp.title}</span>
+                                {isCorr && (
+                                  <span className="block text-[11px] font-semibold text-rose-700 mt-0.5">
+                                    Corrects: {exp.correctedExpenseTitle || 'Original purchase'}
+                                  </span>
+                                )}
                                 {exp.notes && (
                                   <span className="block text-[11px] text-slate-muted mt-0.5 truncate max-w-[200px]">
                                     {exp.notes}
                                   </span>
                                 )}
                               </td>
-                              <td className="py-3.5 px-3 text-right font-display font-bold text-slate-deep whitespace-nowrap">
-                                ৳ {exp.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                              <td
+                                className={clsx(
+                                  'py-3.5 px-3 text-right font-display font-bold whitespace-nowrap',
+                                  isCorr ? 'text-rose-700' : 'text-slate-deep'
+                                )}
+                              >
+                                {isCorr ? '-' : ''}৳ {Math.abs(exp.amount).toLocaleString('en-US', { minimumFractionDigits: 2 })}
                               </td>
                             </tr>
                           );
@@ -651,17 +707,15 @@ export const StudentAccountScreen: React.FC<StudentAccountScreenProps> = ({
                           year: 'numeric',
                         })}
                       </span>
-                      {dep.status === 'APPROVED' && (
+                      {dep.status === 'APPROVED' ? (
                         <span className="inline-flex items-center gap-1 text-[11px] text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
                           <CheckCircle2 className="w-3 h-3" /> Approved
                         </span>
-                      )}
-                      {dep.status === 'PENDING' && (
+                      ) : dep.status === 'PENDING' ? (
                         <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 font-bold bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">
                           <Clock className="w-3 h-3" /> Pending Review
                         </span>
-                      )}
-                      {dep.status === 'REJECTED' && (
+                      ) : (
                         <span className="inline-flex items-center gap-1 text-[11px] text-status-error font-bold bg-red-50 px-2 py-0.5 rounded-full border border-red-200">
                           <XCircle className="w-3 h-3" /> Rejected
                         </span>
@@ -671,8 +725,11 @@ export const StudentAccountScreen: React.FC<StudentAccountScreenProps> = ({
                     <div className="flex items-baseline justify-between gap-2">
                       <div>
                         <span className="text-[10px] uppercase font-bold text-slate-muted block">Amount</span>
-                        <span className="font-display font-extrabold text-base text-slate-deep">
-                          ৳ {dep.amount.toFixed(2)}
+                        <span className={clsx(
+                          "font-display font-extrabold text-base",
+                          dep.amount < 0 ? "text-rose-700" : "text-slate-deep"
+                        )}>
+                          {dep.amount < 0 ? `-৳ ${Math.abs(dep.amount).toFixed(2)}` : `৳ ${dep.amount.toFixed(2)}`}
                         </span>
                       </div>
                       <span className="px-2 py-0.5 rounded-full bg-canvas-tint text-slate-deep font-semibold text-xs border border-slate-border/60">
@@ -721,8 +778,11 @@ export const StudentAccountScreen: React.FC<StudentAccountScreenProps> = ({
                             year: 'numeric',
                           })}
                         </td>
-                        <td className="py-3.5 px-3 font-display font-bold text-slate-deep">
-                          ৳ {dep.amount.toFixed(2)}
+                        <td className={clsx(
+                          "py-3.5 px-3 font-display font-bold",
+                          dep.amount < 0 ? "text-rose-700" : "text-slate-deep"
+                        )}>
+                          {dep.amount < 0 ? `-৳ ${Math.abs(dep.amount).toFixed(2)}` : `৳ ${dep.amount.toFixed(2)}`}
                         </td>
                         <td className="py-3.5 px-3">
                           <span className="px-2 py-0.5 rounded-full bg-canvas-tint text-slate-deep font-semibold border border-slate-border/40">
@@ -733,17 +793,15 @@ export const StudentAccountScreen: React.FC<StudentAccountScreenProps> = ({
                           {dep.transactionRef || '—'}
                         </td>
                         <td className="py-3.5 px-3">
-                          {dep.status === 'APPROVED' && (
+                          {dep.status === 'APPROVED' ? (
                             <span className="inline-flex items-center gap-1 text-emerald-700 font-bold">
                               <CheckCircle2 className="w-3.5 h-3.5" /> Approved
                             </span>
-                          )}
-                          {dep.status === 'PENDING' && (
+                          ) : dep.status === 'PENDING' ? (
                             <span className="inline-flex items-center gap-1 text-amber-700 font-bold">
                               <Clock className="w-3.5 h-3.5" /> Pending Review
                             </span>
-                          )}
-                          {dep.status === 'REJECTED' && (
+                          ) : (
                             <span className="inline-flex items-center gap-1 text-status-error font-bold">
                               <XCircle className="w-3.5 h-3.5" /> Rejected
                             </span>
@@ -829,6 +887,43 @@ export const StudentAccountScreen: React.FC<StudentAccountScreenProps> = ({
             </Button>
           </div>
         </form>
+      </Modal>
+
+      {/* Self-Leave Mess Modal */}
+      <Modal
+        isOpen={isLeaveModalOpen}
+        onClose={() => !isLeaving && setIsLeaveModalOpen(false)}
+        title="Leave Active Mess?"
+        description="Your meals today remain intact. Leaving takes effect tomorrow. You will still settle your prorated MEAL_VARIABLE share up to today plus your 1/N FIXED_OVERHEAD share."
+      >
+        <div className="space-y-4">
+          <Input
+            label="Reason for leaving (optional)"
+            placeholder="e.g. Shifting hostel / going home"
+            value={leaveReason}
+            onChange={(e) => setLeaveReason(e.target.value)}
+          />
+          <div className="pt-2 flex flex-col-reverse sm:flex-row justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="md"
+              onClick={() => setIsLeaveModalOpen(false)}
+              disabled={isLeaving}
+            >
+              Stay in Mess
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              size="md"
+              onClick={handleLeaveMess}
+              isLoading={isLeaving}
+            >
+              Confirm Leave (Effective Tomorrow)
+            </Button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

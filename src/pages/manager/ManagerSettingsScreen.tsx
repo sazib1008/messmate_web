@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   SlidersHorizontal,
   FileDown,
@@ -10,7 +10,9 @@ import {
   Sunrise,
   Sun,
   Moon,
-  AlertTriangle,
+  Info,
+  Calendar,
+  Trash2,
 } from 'lucide-react';
 import { formatServingWindow } from '../../utils/timeFormat';
 import { getTodayDhaka } from '../../utils/dhakaDate';
@@ -35,14 +37,19 @@ import {
 } from '../../components/common';
 
 export const ManagerSettingsScreen: React.FC = () => {
-  const { activeMembership, token } = useAuth();
+  const { activeMembership, token, refreshUser } = useAuth();
   const [config, setConfig] = useState<DiningConfigDto | null>(null);
   const [activeCycle, setActiveCycle] = useState<ActiveCycleDto | null>(null);
   const [calculation, setCalculation] = useState<CalculationPreviewDto | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
+  // SETUP lifecycle actions
+  const [setupStartDate, setSetupStartDate] = useState('');
+  const [isUpdatingStartDate, setIsUpdatingStartDate] = useState(false);
+  const [isCancelMessModalOpen, setIsCancelMessModalOpen] = useState(false);
+  const [isCancellingMess, setIsCancellingMess] = useState(false);
+
   // Editable config state
-  const [carryForward, setCarryForward] = useState(true);
   const [sessionsConfig, setSessionsConfig] = useState<
     Array<{
       session: MealSession;
@@ -54,6 +61,10 @@ export const ManagerSettingsScreen: React.FC = () => {
     }>
   >([]);
   const [isSavingConfig, setIsSavingConfig] = useState(false);
+
+  // Pending settlements state
+  const [pendingSettlements, setPendingSettlements] = useState<any[]>([]);
+  const [settlementLoading, setSettlementLoading] = useState(false);
 
   // Pause a day modal state
   const [isPauseModalOpen, setIsPauseModalOpen] = useState(false);
@@ -70,18 +81,13 @@ export const ManagerSettingsScreen: React.FC = () => {
   // Finalize Cycle Modal state
   const [isFinalizeModalOpen, setIsFinalizeModalOpen] = useState(false);
   const [isFinalizing, setIsFinalizing] = useState(false);
-  const [confirmForfeitSurplus, setConfirmForfeitSurplus] = useState(false);
 
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
   } | null>(null);
 
-  useEffect(() => {
-    fetchInitialData();
-  }, [activeMembership?.messId]);
-
-  const fetchInitialData = async () => {
+  const fetchInitialData = useCallback(async () => {
     if (!activeMembership?.messId) return;
     setIsLoading(true);
     try {
@@ -90,7 +96,6 @@ export const ManagerSettingsScreen: React.FC = () => {
         `/messes/${activeMembership.messId}/config`
       );
       setConfig(configData);
-      setCarryForward(configData.defaultCarryForward);
       setSessionsConfig(
         configData.sessions.map((s) => ({
           session: s.session,
@@ -119,12 +124,19 @@ export const ManagerSettingsScreen: React.FC = () => {
         `/cycles/active?messId=${activeMembership.messId}`
       );
       setActiveCycle(cycleData);
+      setSetupStartDate(cycleData.startDate || '');
 
       // 3. Calculation preview
       const calcData = await api.get<CalculationPreviewDto>(
         `/calculations/preview?messId=${activeMembership.messId}`
       );
       setCalculation(calcData);
+
+      // 4. Pending Settlements
+      try {
+        const settlements = await api.get<any[]>(`/calculations/pending-settlements?messId=${activeMembership.messId}`);
+        setPendingSettlements(settlements);
+      } catch {}
     } catch (err: any) {
       console.error('Failed to load settings data:', err);
       setFeedback({
@@ -133,6 +145,58 @@ export const ManagerSettingsScreen: React.FC = () => {
       });
     } finally {
       setIsLoading(false);
+    }
+  }, [activeMembership?.messId]);
+
+  useEffect(() => {
+    fetchInitialData();
+  }, [fetchInitialData]);
+
+  const messPhase = activeCycle?.messPhase ?? activeMembership?.messPhase ?? 'ACTIVE';
+  const isOwner = activeMembership?.role === 'OWNER' || activeMembership?.role === 'PRIMARY_MANAGER';
+  const isSetup = messPhase === 'SETUP';
+  const isPassive = messPhase === 'PASSIVE';
+
+  const handleUpdateStartDate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeMembership?.messId || !setupStartDate) return;
+    setIsUpdatingStartDate(true);
+    setFeedback(null);
+    try {
+      await api.put(`/messes/${activeMembership.messId}/start-date`, {
+        startDate: setupStartDate,
+      });
+      setFeedback({
+        type: 'success',
+        message: `Mess start date updated to ${setupStartDate}.`,
+      });
+      await refreshUser();
+      await fetchInitialData();
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        message: err.message || 'Failed to update start date.',
+      });
+    } finally {
+      setIsUpdatingStartDate(false);
+    }
+  };
+
+  const handleCancelSetupMess = async () => {
+    if (!activeMembership?.messId) return;
+    setIsCancellingMess(true);
+    setFeedback(null);
+    try {
+      await api.delete(`/messes/${activeMembership.messId}`);
+      setIsCancelMessModalOpen(false);
+      await refreshUser();
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        message: err.message || 'Failed to cancel mess.',
+      });
+    } finally {
+      setIsCancellingMess(false);
     }
   };
 
@@ -150,8 +214,7 @@ export const ManagerSettingsScreen: React.FC = () => {
     setIsSavingConfig(true);
     setFeedback(null);
     try {
-      const payload: DiningConfigDto = {
-        defaultCarryForward: carryForward,
+      const payload: any = {
         defaultBreakfastOn:
           sessionsConfig.find((s) => s.session === 'BREAKFAST')?.isEnabled ?? true,
         defaultLunchOn:
@@ -170,20 +233,44 @@ export const ManagerSettingsScreen: React.FC = () => {
       };
 
       await api.put(`/messes/${activeMembership.messId}/config`, payload);
-
       setFeedback({
         type: 'success',
-        message: 'Dining rules, session unit values, and cutoffs updated successfully!',
+        message: 'Dining configuration and session cutoffs updated successfully.',
       });
-      await fetchInitialData();
     } catch (err: any) {
-      console.error('Failed to save dining config:', err);
+      console.error('Failed to update config:', err);
       setFeedback({
         type: 'error',
-        message: err.message || 'Failed to update dining configuration',
+        message: err.message || 'Failed to save dining configuration.',
       });
     } finally {
       setIsSavingConfig(false);
+    }
+  };
+
+  const handleSettleRefund = async (ledgerId: string) => {
+    setSettlementLoading(true);
+    try {
+      await api.post(`/calculations/settle-refund/${ledgerId}`, {});
+      setPendingSettlements((prev) => prev.filter((s) => s.id !== ledgerId));
+      setFeedback({ type: 'success', message: 'Refund marked as settled.' });
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err.message || 'Failed to settle refund.' });
+    } finally {
+      setSettlementLoading(false);
+    }
+  };
+
+  const handleCollectDue = async (ledgerId: string) => {
+    setSettlementLoading(true);
+    try {
+      await api.post(`/calculations/collect-due/${ledgerId}`, {});
+      setPendingSettlements((prev) => prev.filter((s) => s.id !== ledgerId));
+      setFeedback({ type: 'success', message: 'Due marked as collected.' });
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err.message || 'Failed to collect due.' });
+    } finally {
+      setSettlementLoading(false);
     }
   };
 
@@ -279,16 +366,14 @@ export const ManagerSettingsScreen: React.FC = () => {
     try {
       await api.post('/calculations/finalize', {
         messId: activeMembership.messId,
-        confirmForfeitSurplus,
       });
 
       setFeedback({
         type: 'success',
-        message: `Cycle #${activeCycle?.cycleNumber} finalized! Balance ledgers closed and Cycle #${(activeCycle?.cycleNumber || 1) + 1} initialized.`,
+        message: `Cycle #${activeCycle?.cycleNumber} finalized! Balance ledgers closed and refunds/dues generated.`,
       });
 
       setIsFinalizeModalOpen(false);
-      setConfirmForfeitSurplus(false);
       await fetchInitialData();
     } catch (err: any) {
       console.error('Finalization error:', err);
@@ -318,15 +403,17 @@ export const ManagerSettingsScreen: React.FC = () => {
           </p>
         </div>
 
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={fetchInitialData}
-          isLoading={isLoading}
-        >
-          <RefreshCw className="w-4 h-4 mr-1.5" />
-          Refresh
-        </Button>
+        <div className="flex items-center gap-2.5">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={fetchInitialData}
+            isLoading={isLoading}
+          >
+            <RefreshCw className="w-4 h-4 mr-1.5" />
+            Refresh
+          </Button>
+        </div>
       </div>
 
       {feedback && (
@@ -337,6 +424,79 @@ export const ManagerSettingsScreen: React.FC = () => {
         >
           {feedback.message}
         </Alert>
+      )}
+
+      {/* Mess Phase Banner */}
+      <div className={clsx(
+        'rounded-card border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-subtle',
+        isSetup
+          ? 'bg-amber-50 border-amber-200'
+          : isPassive
+          ? 'bg-slate-100 border-slate-300'
+          : 'bg-emerald-50/70 border-emerald-200'
+      )}>
+        <div className="flex items-start gap-3">
+          <div className={clsx(
+            'w-9 h-9 rounded-xl flex items-center justify-center shrink-0',
+            isSetup ? 'bg-amber-100 text-amber-800' : isPassive ? 'bg-slate-200 text-slate-700' : 'bg-emerald-100 text-emerald-700'
+          )}>
+            {isPassive ? <Lock className="w-4 h-4" /> : <Calendar className="w-4 h-4" />}
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-extrabold uppercase tracking-wider text-slate-deep">
+                Mess Lifecycle Phase: {messPhase}
+              </span>
+              <Badge variant={isSetup ? 'warning' : isPassive ? 'neutral' : 'success'} size="sm">
+                {messPhase}
+              </Badge>
+            </div>
+            <p className="text-xs text-slate-muted mt-0.5">
+              {isSetup && `Dining starts ${activeCycle?.startDate || 'soon'}. Session weights, enabled meals, start date, 2nd manager nomination, and Chef assignments are open.`}
+              {messPhase === 'ACTIVE' && `Term runs ${activeCycle?.startDate} to ${activeCycle?.scheduledEndDate}. Session weights and enabled meals are locked; cutoff times and pause days remain editable.`}
+              {isPassive && `Term ended on ${activeCycle?.scheduledEndDate}. All mutations are closed; pending settlements remain manageable.`}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* SETUP-Only Owner Controls: Edit Start Date & Cancel Mess */}
+      {isSetup && isOwner && (
+        <Card className="p-5 border border-amber-200 bg-amber-50/40 shadow-subtle">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+            <form onSubmit={handleUpdateStartDate} className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3 flex-1">
+              <div className="flex-1 max-w-xs">
+                <label className="block text-xs font-bold text-slate-deep mb-1">
+                  Scheduled Start Date (SETUP Only)
+                </label>
+                <Input
+                  type="date"
+                  min={getTodayDhaka()}
+                  value={setupStartDate}
+                  onChange={(e) => setSetupStartDate(e.target.value)}
+                  required
+                />
+              </div>
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                isLoading={isUpdatingStartDate}
+              >
+                Update Start Date
+              </Button>
+            </form>
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              onClick={() => setIsCancelMessModalOpen(true)}
+            >
+              <Trash2 className="w-3.5 h-3.5 mr-1.5" />
+              Cancel Mess (SETUP)
+            </Button>
+          </div>
+        </Card>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -358,6 +518,7 @@ export const ManagerSettingsScreen: React.FC = () => {
                   variant="primary"
                   size="sm"
                   isLoading={isSavingConfig}
+                  disabled={isPassive}
                   className="shadow-level1"
                 >
                   <Save className="w-4 h-4 mr-1.5" />
@@ -365,21 +526,17 @@ export const ManagerSettingsScreen: React.FC = () => {
                 </Button>
               </div>
 
-              {/* Carry Forward Switch */}
-              <div className="p-4 rounded-button bg-canvas-tint border border-slate-border flex items-center justify-between gap-4">
+              {/* Sticky Meal Policy Banner */}
+              <div className="p-4 rounded-button bg-canvas-tint border border-slate-border flex items-start gap-3">
+                <Info className="w-5 h-5 text-terracotta shrink-0 mt-0.5" />
                 <div>
                   <h4 className="text-sm font-bold text-slate-deep">
-                    Default Status Carry-Forward
+                    Sticky Meal State Policy
                   </h4>
-                  <p className="text-xs text-slate-muted mt-0.5">
-                    When enabled, if a student does not update their meal toggle before the cutoff time, their previous day's booking status (ON/OFF) automatically carries forward.
+                  <p className="text-xs text-slate-muted mt-0.5 leading-relaxed">
+                    Meal state is sticky per member and session (BREAKFAST, LUNCH, DINNER independently). When a member turns a meal ON or OFF, it stays in that state for all following days until changed. Cutoff times determine when members can alter today's meal; toggles after cutoff automatically apply starting tomorrow. Members control only their own meals; managers cannot alter another member's meal status.
                   </p>
                 </div>
-                <ToggleSwitch
-                  checked={carryForward}
-                  onChange={setCarryForward}
-                  aria-label="Carry forward previous status"
-                />
               </div>
 
               {/* Session-by-Session Grid */}
@@ -457,6 +614,7 @@ export const ManagerSettingsScreen: React.FC = () => {
                           </span>
                           <ToggleSwitch
                             checked={sc.isEnabled}
+                            disabled={!isSetup}
                             onChange={(checked) => {
                               const updated = [...sessionsConfig];
                               updated[idx].isEnabled = checked;
@@ -520,7 +678,7 @@ export const ManagerSettingsScreen: React.FC = () => {
 
                         <div>
                           <label className="block text-[11px] font-bold text-slate-muted mb-1">
-                            Unit Multiplier
+                            Unit Multiplier {!isSetup && '(Locked)'}
                           </label>
                           <Input
                             type="number"
@@ -528,7 +686,7 @@ export const ManagerSettingsScreen: React.FC = () => {
                             min="0.1"
                             max="3.0"
                             value={sc.unitValue}
-                            disabled={!sc.isEnabled}
+                            disabled={!sc.isEnabled || !isSetup}
                             onChange={(e) => {
                               const updated = [...sessionsConfig];
                               updated[idx].unitValue = e.target.value;
@@ -651,6 +809,7 @@ export const ManagerSettingsScreen: React.FC = () => {
                 variant="outline"
                 size="sm"
                 onClick={() => setIsPauseModalOpen(true)}
+                disabled={messPhase !== 'ACTIVE'}
                 className="w-full"
               >
                 <PauseCircle className="w-4 h-4 mr-1.5 text-terracotta" />
@@ -661,12 +820,74 @@ export const ManagerSettingsScreen: React.FC = () => {
                 variant="primary"
                 size="sm"
                 onClick={() => setIsFinalizeModalOpen(true)}
+                disabled={isSetup || activeCycle?.status === 'COMPLETED'}
                 className="w-full shadow-level1"
               >
                 <Lock className="w-4 h-4 mr-1.5" />
                 Preview & Finalize Cycle
               </Button>
             </div>
+          </Card>
+
+          {/* Pending Settlements Card */}
+          <Card className="p-6 border border-slate-border shadow-subtle space-y-4">
+            <div className="pb-3 border-b border-slate-border flex items-center justify-between">
+              <div>
+                <h3 className="font-display font-bold text-slate-deep text-base">
+                  Cycle Settlements
+                </h3>
+                <p className="text-xs text-slate-muted mt-0.5">
+                  Refunds due & outstanding dues from concluded cycles
+                </p>
+              </div>
+              <Badge variant={pendingSettlements.length > 0 ? 'warning' : 'neutral'} size="sm">
+                {pendingSettlements.length} Pending
+              </Badge>
+            </div>
+
+            {pendingSettlements.length === 0 ? (
+              <p className="text-xs text-slate-muted text-center py-4 bg-canvas-tint/40 rounded-card">
+                All cycle refunds and dues are settled.
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-60 overflow-y-auto divide-y divide-slate-border/50">
+                {pendingSettlements.map((item) => (
+                  <div key={item.id} className="pt-2 flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="font-bold text-slate-deep">{item.userFullName}</div>
+                      <div className="text-[10px] text-slate-muted">
+                        {item.entryType === 'REFUND_DUE' ? (
+                          <span className="text-emerald-700 font-bold">Refund Due: ৳{item.amount.toFixed(2)}</span>
+                        ) : (
+                          <span className="text-status-error font-bold">Due Collection: ৳{item.amount.toFixed(2)}</span>
+                        )}
+                      </div>
+                    </div>
+                    {item.entryType === 'REFUND_DUE' ? (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={settlementLoading}
+                        onClick={() => handleSettleRefund(item.id)}
+                        className="text-[11px] h-7 px-2 bg-emerald-600 hover:bg-emerald-700"
+                      >
+                        Mark Paid
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={settlementLoading}
+                        onClick={() => handleCollectDue(item.id)}
+                        className="text-[11px] h-7 px-2 border-terracotta text-terracotta"
+                      >
+                        Collect Due
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </Card>
 
           {/* Registered Paused Days List */}
@@ -859,52 +1080,31 @@ export const ManagerSettingsScreen: React.FC = () => {
           {(() => {
             const surplusMembers = calculation?.memberSummaries.filter((m) => m.netBalance > 0) || [];
             const totalSurplus = surplusMembers.reduce((sum, m) => sum + m.netBalance, 0);
-            const hasUncarriedSurplus = !carryForward && surplusMembers.length > 0;
+            const dueMembers = calculation?.memberSummaries.filter((m) => m.netBalance < 0) || [];
+            const totalDues = dueMembers.reduce((sum, m) => sum + Math.abs(m.netBalance), 0);
 
             return (
               <>
-                {hasUncarriedSurplus && (
-                  <div className="bg-amber-50 border-2 border-amber-300 rounded-card p-4 space-y-3">
-                    <div className="flex items-center gap-2 text-amber-900 font-bold text-xs uppercase tracking-wider">
-                      <AlertTriangle className="w-4 h-4 text-amber-700" />
-                      <span>Refund Commitment Required (Carry-Forward Disabled)</span>
-                    </div>
-                    <p className="text-xs text-amber-900 font-medium leading-relaxed">
-                      <strong>{surplusMembers.length} member{surplusMembers.length > 1 ? 's have' : ' has'}</strong> a positive balance totaling <strong>৳{totalSurplus.toFixed(2)}</strong> that will not carry forward to the new cycle.
-                    </p>
-                    <div className="text-[11px] text-amber-800 bg-white/70 p-2.5 rounded border border-amber-200 space-y-1">
-                      <div className="font-semibold text-amber-900">Affected members to refund offline:</div>
-                      <div className="max-h-24 overflow-y-auto space-y-1 divide-y divide-amber-100">
-                        {surplusMembers.map((m) => (
-                          <div key={m.userId} className="flex justify-between pt-1">
-                            <span>{m.fullName}:</span>
-                            <span className="font-bold text-amber-950">৳{m.netBalance.toFixed(2)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                    <label className="flex items-start gap-2.5 pt-1 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={confirmForfeitSurplus}
-                        onChange={(e) => setConfirmForfeitSurplus(e.target.checked)}
-                        className="mt-0.5 rounded border-amber-400 text-terracotta focus:ring-terracotta"
-                      />
-                      <span className="text-xs font-bold text-amber-950">
-                        I confirm I will refund ৳{totalSurplus.toFixed(2)} separately (cash/bKash) before proceeding.
-                      </span>
-                    </label>
+                <div className="bg-canvas-tint/70 border border-slate-border rounded-card p-4 space-y-2 text-xs">
+                  <div className="font-bold text-slate-deep">Automatic Cycle Settlements:</div>
+                  <div className="flex justify-between text-slate-muted">
+                    <span>Surplus Refunds Generated ({surplusMembers.length} members):</span>
+                    <span className="font-bold text-emerald-700">৳{totalSurplus.toFixed(2)}</span>
                   </div>
-                )}
+                  <div className="flex justify-between text-slate-muted">
+                    <span>Outstanding Dues Generated ({dueMembers.length} members):</span>
+                    <span className="font-bold text-status-error">৳{totalDues.toFixed(2)}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-muted pt-1">
+                    No deposits are carried into the new cycle. Ledger records are generated as PENDING and can be marked as settled/collected anytime from the settlements panel.
+                  </p>
+                </div>
 
                 <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-border">
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => {
-                      setIsFinalizeModalOpen(false);
-                      setConfirmForfeitSurplus(false);
-                    }}
+                    onClick={() => setIsFinalizeModalOpen(false)}
                     disabled={isFinalizing}
                   >
                     Cancel
@@ -914,7 +1114,6 @@ export const ManagerSettingsScreen: React.FC = () => {
                     size="sm"
                     onClick={handleFinalizeCycle}
                     isLoading={isFinalizing}
-                    disabled={hasUncarriedSurplus && !confirmForfeitSurplus}
                     className="shadow-level1"
                   >
                     Execute Finalization & Settle
@@ -923,6 +1122,40 @@ export const ManagerSettingsScreen: React.FC = () => {
               </>
             );
           })()}
+        </div>
+      </Modal>
+
+      {/* Cancel SETUP Mess Modal */}
+      <Modal
+        isOpen={isCancelMessModalOpen}
+        onClose={() => !isCancellingMess && setIsCancelMessModalOpen(false)}
+        title="Cancel Mess in SETUP Phase?"
+        maxWidth="sm"
+      >
+        <div className="space-y-4">
+          <Alert type="warning" title="Permanent Cancellation">
+            Cancelling removes all memberships before dining begins. This is only allowed when zero deposits have been approved.
+          </Alert>
+          <div className="flex items-center justify-end gap-3 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setIsCancelMessModalOpen(false)}
+              disabled={isCancellingMess}
+            >
+              Keep Mess
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              onClick={handleCancelSetupMess}
+              isLoading={isCancellingMess}
+            >
+              Confirm Cancel Mess
+            </Button>
+          </div>
         </div>
       </Modal>
     </div>

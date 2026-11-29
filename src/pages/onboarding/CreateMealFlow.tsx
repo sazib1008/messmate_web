@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
+import { getTodayDhaka } from '../../utils/dhakaDate';
 import type { MealDto } from '../../types';
 
 interface Props {
@@ -18,6 +19,7 @@ const DEFAULT_STATE = {
   // Step 1
   name: '',
   address: '',
+  startDate: getTodayDhaka(),
   // Step 2
   breakfastEnabled: false,
   lunchEnabled: true,
@@ -35,7 +37,6 @@ const DEFAULT_STATE = {
   dinnerServingStartTime: '20:30',
   dinnerServingEndTime: '22:00',
   combinedSessionRule: 'INDEPENDENT',
-  defaultCarryForward: true,
   currency: 'BDT',
   targetActiveDays: 30,
 };
@@ -98,9 +99,9 @@ export const CreateMealFlow: React.FC<Props> = ({ onBack, onCreated }) => {
         dinnerServingStartTime: form.dinnerServingStartTime,
         dinnerServingEndTime: form.dinnerServingEndTime,
         combinedSessionRule: form.combinedSessionRule,
-        defaultCarryForward: form.defaultCarryForward,
         currency: form.currency,
         targetActiveDays: form.targetActiveDays,
+        startDate: form.startDate || getTodayDhaka(),
       });
       setCreatedMeal(meal);
       setStep('success');
@@ -400,6 +401,22 @@ export const CreateMealFlow: React.FC<Props> = ({ onBack, onCreated }) => {
                 />
               </div>
 
+              <div>
+                <label className="block text-xs font-semibold text-slate-muted uppercase tracking-wide mb-1.5">
+                  Start Date (Asia/Dhaka)
+                </label>
+                <input
+                  type="date"
+                  min={getTodayDhaka()}
+                  value={form.startDate}
+                  onChange={e => update('startDate', e.target.value)}
+                  className="w-full h-11 px-4 rounded-input border border-slate-border bg-slate-50 text-sm text-slate-deep focus:outline-none focus:ring-2 focus:ring-terracotta/40 focus:border-terracotta/60 transition-all"
+                />
+                <p className="text-[11px] text-slate-muted mt-1">
+                  Future start dates keep the mess in <strong>SETUP</strong> phase until the start date so members can join and deposit first.
+                </p>
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-muted uppercase tracking-wide mb-1.5">
@@ -429,20 +446,6 @@ export const CreateMealFlow: React.FC<Props> = ({ onBack, onCreated }) => {
                   </select>
                 </div>
               </div>
-
-              {/* Carry Forward Toggle */}
-              <label className="flex items-center gap-3 cursor-pointer p-3 rounded-xl border border-slate-border hover:bg-slate-50 transition-colors">
-                <input
-                  type="checkbox"
-                  checked={form.defaultCarryForward}
-                  onChange={e => update('defaultCarryForward', e.target.checked)}
-                  className="w-4 h-4 accent-terracotta rounded"
-                />
-                <div>
-                  <p className="text-sm font-semibold text-slate-deep">Enable balance carry forward</p>
-                  <p className="text-xs text-slate-muted">Member net balances roll over to the next cycle</p>
-                </div>
-              </label>
 
               {error && (
                 <div className="text-xs text-status-error bg-red-50 border border-red-200 rounded-input px-3 py-2">
