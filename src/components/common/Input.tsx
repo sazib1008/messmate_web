@@ -8,10 +8,11 @@ export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> 
   helperText?: string;
   leftIcon?: React.ReactNode;
   rightIcon?: React.ReactNode;
+  rightAction?: React.ReactNode;
 }
 
 export const Input = forwardRef<HTMLInputElement, InputProps>(
-  ({ label, error, helperText, leftIcon, rightIcon, className, id, ...props }, ref) => {
+  ({ label, error, helperText, leftIcon, rightIcon, rightAction, className, id, ...props }, ref) => {
     const inputId = id || (label ? label.toLowerCase().replace(/\s+/g, '-') : undefined);
 
     return (
@@ -42,16 +43,23 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
                 'disabled:opacity-50 disabled:cursor-not-allowed',
                 leftIcon && 'pl-10',
                 rightIcon && 'pr-10',
+                rightAction && 'pr-12',
                 error && 'border-status-error focus:border-status-error focus:ring-status-error/20 bg-red-50/40',
                 className
               )
             )}
             {...props}
           />
-          {rightIcon && (
-            <div className="absolute right-3.5 text-slate-muted pointer-events-none flex items-center">
-              {rightIcon}
+          {rightAction ? (
+            <div className="absolute right-1 inset-y-0 flex items-center">
+              {rightAction}
             </div>
+          ) : (
+            rightIcon && (
+              <div className="absolute right-3.5 text-slate-muted pointer-events-none flex items-center">
+                {rightIcon}
+              </div>
+            )
           )}
         </div>
         {error && <p className="text-xs text-status-error mt-1.5 font-medium">{error}</p>}

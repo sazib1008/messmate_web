@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Utensils, Lock, Mail, User, Phone, Sparkles, LogIn, UserPlus } from 'lucide-react';
+import React, { useId, useState } from 'react';
+import { Utensils, Lock, Mail, User, Phone, Sparkles, LogIn, UserPlus, Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { Button, Input, Card, CardContent, Alert } from '../../components/common';
 
@@ -11,24 +11,26 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenShowcase }) => {
   const { login, register, isLoading } = useAuth();
   const [isSignUp, setIsSignUp] = useState(false);
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('password123');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const toggleWarningId = useId();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     try {
       if (isSignUp) {
-        if (!fullName.trim() || !email.trim()) {
-          setErrorMsg('Please enter your full name and email.');
+        if (!fullName.trim() || !email.trim() || !password) {
+          setErrorMsg('Please enter your full name, email, and password.');
           return;
         }
         await register(fullName, email, password, phone);
       } else {
-        if (!email.trim()) {
-          setErrorMsg('Please enter your email address.');
+        if (!email.trim() || !password) {
+          setErrorMsg('Please enter your email address and password.');
           return;
         }
         await login(email, password);
@@ -71,6 +73,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenShowcase }) => {
               type="button"
               onClick={() => {
                 setIsSignUp(false);
+                setShowPassword(false);
                 setErrorMsg(null);
               }}
               className={`flex-1 h-10 rounded-input text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${!isSignUp
@@ -85,6 +88,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenShowcase }) => {
               type="button"
               onClick={() => {
                 setIsSignUp(true);
+                setShowPassword(false);
                 setErrorMsg(null);
               }}
               className={`flex-1 h-10 rounded-input text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${isSignUp
@@ -139,6 +143,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenShowcase }) => {
               type="email"
               placeholder="e.g. s1.arafat@messmate.com"
               autoComplete="username"
+              autoCapitalize="none"
+              autoCorrect="off"
               spellCheck={false}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -146,19 +152,41 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenShowcase }) => {
               required
             />
 
-            <Input
-              id="password"
-              name="password"
-              label="Password"
-              type="password"
-              placeholder="••••••••"
-              autoComplete={isSignUp ? 'new-password' : 'current-password'}
-              enterKeyHint="done"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              leftIcon={<Lock className="w-4 h-4" />}
-              required
-            />
+            <div>
+              <Input
+                id="password"
+                name="password"
+                label="Password"
+                type={showPassword ? 'text' : 'password'}
+                placeholder="Enter your password"
+                autoComplete={isSignUp ? 'new-password' : 'current-password'}
+                enterKeyHint="done"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                leftIcon={<Lock className="w-4 h-4" />}
+                rightAction={
+                  <button
+                    type="button"
+                    aria-pressed={showPassword}
+                    aria-label="Show password"
+                    aria-controls="password"
+                    aria-describedby={toggleWarningId}
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="h-10 w-10 rounded-input flex items-center justify-center text-slate-muted hover:text-slate-deep hover:bg-black/5 transition-colors focus:outline-none focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="w-4 h-4" aria-hidden="true" />
+                    )}
+                  </button>
+                }
+                required
+              />
+              <span id={toggleWarningId} className="sr-only">
+                Warning: this will display your password on the screen.
+              </span>
+            </div>
 
             <Button
               type="submit"
