@@ -1,27 +1,21 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   Receipt,
   PlusCircle,
   Search,
   RefreshCw,
-  Users,
-  UserCheck,
   Info,
-  CheckSquare,
-  Square,
   ShieldAlert,
-  Trash2,
   AlertTriangle,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../api/client';
-import type { ExpenseDto, ExpenseCategory, CreateExpenseRequest, MemberDto } from '../../types';
+import type { ExpenseDto, ExpenseCategory, CreateExpenseRequest } from '../../types';
 import { getTodayDhaka } from '../../utils/dhakaDate';
 import {
   Card,
   Button,
   Input,
-  Select,
   Modal,
   Alert,
   Skeleton,
@@ -48,37 +42,18 @@ const CATEGORIES: CategoryConfig[] = [
   },
   {
     id: 'FIXED_OVERHEAD',
-    label: 'Fixed Overhead (Cook Salary, Gas, Utilities, Wi-Fi)',
+    label: 'Fixed Overhead (Cook Salary, Gas, Utilities, Wi-Fi, Feasts)',
     shortLabel: 'Fixed Overhead',
     accountingRule: 'Equal 1/N split across all active mess members',
-    description: 'Cook/maid salary, LPG gas refills, electricity, water, Wi-Fi, cleaning supplies.',
+    description: 'Cook/maid salary, LPG gas refills, electricity, water, Wi-Fi, cleaning supplies, feasts and picnics.',
     badgeStyle: 'bg-blue-50 text-blue-700 border-blue-300',
   },
-  {
-    id: 'INDIVIDUAL_DIRECT',
-    label: 'Individual Direct (Seat Rent, Private Penalty, Personal Charge)',
-    shortLabel: 'Individual Direct',
-    accountingRule: '100% directly assigned to selected target member',
-    description: 'Seat/room rent, private penalty, or direct charges assigned to a single member.',
-    badgeStyle: 'bg-purple-50 text-purple-700 border-purple-300',
-  },
-  {
-    id: 'AD_HOC_SPECIAL',
-    label: 'Ad-Hoc Special (Feasts, BBQ, Repairs, Events)',
-    shortLabel: 'Ad-Hoc Special',
-    accountingRule: 'Split equally among opt-in participants (0 for non-participants)',
-    description: 'Feasts, barbecues, one-off events, or kitchen utensil repair.',
-    badgeStyle: 'bg-amber-50 text-amber-700 border-amber-300',
-  },
-  {
-    id: 'OTHER',
-    label: 'Other (Ad-Hoc Split)',
-    shortLabel: 'Other (Ad-Hoc Split)',
-    accountingRule: 'Split among selected participants (or all if empty)',
-    description: 'Miscellaneous expenses split among selected participants (or all if none selected).',
-    badgeStyle: 'bg-amber-50 text-amber-700 border-amber-300',
-  },
 ];
+
+const ALL_CATEGORY_CONFIGS: Record<string, { shortLabel: string; badgeStyle: string }> = {
+  MEAL_VARIABLE: { shortLabel: 'Meal Variable', badgeStyle: 'bg-emerald-50 text-emerald-700 border-emerald-300' },
+  FIXED_OVERHEAD: { shortLabel: 'Fixed Overhead', badgeStyle: 'bg-blue-50 text-blue-700 border-blue-300' },
+};
 
 /**
  * Validates expense item descriptions to prevent empty, too-short, or keyboard-mashed garbage input.
@@ -110,7 +85,6 @@ const validateExpenseTitle = (title: string): string | null => {
 export const ManagerExpenseScreen: React.FC = () => {
   const { activeMembership } = useAuth();
   const [expenses, setExpenses] = useState<ExpenseDto[]>([]);
-  const [members, setMembers] = useState<MemberDto[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
@@ -125,29 +99,24 @@ export const ManagerExpenseScreen: React.FC = () => {
   );
   const [newReceiptUrl, setNewReceiptUrl] = useState('');
   const [newNotes, setNewNotes] = useState('');
-  const [targetMemberId, setTargetMemberId] = useState('');
-  const [participantIds, setParticipantIds] = useState<string[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Soft confirmation modal state for oversized amounts
   const [showHighAmountModal, setShowHighAmountModal] = useState(false);
   const [pendingExpensePayload, setPendingExpensePayload] = useState<CreateExpenseRequest | null>(null);
 
-  // Delete modal state
-  const [expenseToDelete, setExpenseToDelete] = useState<ExpenseDto | null>(null);
-  const [isDeleting, setIsDeleting] = useState(false);
+  // Correction modal state
+  const [expenseToCorrect, setExpenseToCorrect] = useState<ExpenseDto | null>(null);
+  const [correctionAmount, setCorrectionAmount] = useState('');
+  const [correctionReason, setCorrectionReason] = useState('');
+  const [isSubmittingCorrection, setIsSubmittingCorrection] = useState(false);
 
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
   } | null>(null);
 
-  useEffect(() => {
-    fetchExpenses();
-    fetchMembers();
-  }, [activeMembership?.messId]);
-
-  const fetchExpenses = async () => {
+  const fetchExpenses = useCallback(async () => {
     if (!activeMembership?.messId) return;
     setIsLoading(true);
     try {
@@ -164,19 +133,11 @@ export const ManagerExpenseScreen: React.FC = () => {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [activeMembership?.messId]);
 
-  const fetchMembers = async () => {
-    if (!activeMembership?.messId) return;
-    try {
-      const data = await api.get<MemberDto[]>(
-        `/messes/${activeMembership.messId}/members`
-      );
-      setMembers(data);
-    } catch (err) {
-      console.error('Failed to load members for expense allocation:', err);
-    }
-  };
+  useEffect(() => {
+    fetchExpenses();
+  }, [fetchExpenses]);
 
   const handleOpenModal = () => {
     setNewCategory('MEAL_VARIABLE');
@@ -184,25 +145,7 @@ export const ManagerExpenseScreen: React.FC = () => {
     setNewAmount('');
     setNewReceiptUrl('');
     setNewNotes('');
-    setTargetMemberId('');
-    // By default, select all active members for convenience if switching to ad-hoc
-    setParticipantIds(members.filter((m) => m.status === 'ACTIVE').map((m) => m.userId));
     setIsModalOpen(true);
-  };
-
-  const toggleParticipant = (userId: string) => {
-    setParticipantIds((prev) =>
-      prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId]
-    );
-  };
-
-  const toggleSelectAllParticipants = () => {
-    const activeMemberIds = members.filter((m) => m.status === 'ACTIVE').map((m) => m.userId);
-    if (participantIds.length === activeMemberIds.length) {
-      setParticipantIds([]);
-    } else {
-      setParticipantIds(activeMemberIds);
-    }
   };
 
   const executeCreateExpense = async (payload: CreateExpenseRequest) => {
@@ -230,8 +173,6 @@ export const ManagerExpenseScreen: React.FC = () => {
       setNewAmount('');
       setNewReceiptUrl('');
       setNewNotes('');
-      setTargetMemberId('');
-      setParticipantIds([]);
 
       // Refresh list
       await fetchExpenses();
@@ -266,22 +207,6 @@ export const ManagerExpenseScreen: React.FC = () => {
       return;
     }
 
-    if (newCategory === 'INDIVIDUAL_DIRECT' && !targetMemberId) {
-      setFeedback({
-        type: 'error',
-        message: 'Please select a target member to assign this direct charge.',
-      });
-      return;
-    }
-
-    if (newCategory === 'AD_HOC_SPECIAL' && participantIds.length === 0) {
-      setFeedback({
-        type: 'error',
-        message: 'Please select at least 1 participant for this ad-hoc special event.',
-      });
-      return;
-    }
-
     const payload: CreateExpenseRequest = {
       category: newCategory,
       title: newTitle.trim(),
@@ -289,8 +214,6 @@ export const ManagerExpenseScreen: React.FC = () => {
       expenseDate: newExpenseDate,
       receiptUrl: newReceiptUrl.trim() || undefined,
       notes: newNotes.trim() || undefined,
-      targetMemberId: newCategory === 'INDIVIDUAL_DIRECT' ? targetMemberId : null,
-      participantIds: newCategory === 'AD_HOC_SPECIAL' ? participantIds : [],
     };
 
     // Sanity check: Check for unusually large amount
@@ -306,25 +229,62 @@ export const ManagerExpenseScreen: React.FC = () => {
     await executeCreateExpense(payload);
   };
 
-  const handleDeleteExpense = async () => {
-    if (!expenseToDelete) return;
-    setIsDeleting(true);
-    try {
-      await api.delete(`/expenses/${expenseToDelete.id}`);
-      setFeedback({
-        type: 'success',
-        message: `Successfully deleted expense "${expenseToDelete.title}" (৳${expenseToDelete.amount.toFixed(2)}). Meal rate and member balances have been recalculated.`,
-      });
-      setExpenseToDelete(null);
-      await fetchExpenses();
-    } catch (err: any) {
-      console.error('Failed to delete expense:', err);
+  const handleCreateCorrection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!expenseToCorrect || !activeMembership?.messId) return;
+
+    const parsedDeduction = parseFloat(correctionAmount);
+    if (isNaN(parsedDeduction) || parsedDeduction <= 0) {
+      setFeedback({ type: 'error', message: 'Please enter a valid positive deduction amount.' });
+      return;
+    }
+
+    if (!correctionReason.trim()) {
+      setFeedback({ type: 'error', message: 'A reason is required to record an expense correction.' });
+      return;
+    }
+
+    const existingCorrectionsSum = expenses
+      .filter((exp) => exp.correctsExpenseId === expenseToCorrect.id)
+      .reduce((sum, exp) => sum + Math.abs(exp.amount), 0);
+
+    const maxAllowable = expenseToCorrect.amount - existingCorrectionsSum;
+    if (parsedDeduction > maxAllowable) {
       setFeedback({
         type: 'error',
-        message: err.message || 'Failed to delete expense. Active cycles allow deletion, but concluded cycles are locked.',
+        message: `Correction amount (৳${parsedDeduction.toFixed(2)}) cannot exceed remaining expense balance of ৳${maxAllowable.toFixed(2)}.`,
+      });
+      return;
+    }
+
+    setIsSubmittingCorrection(true);
+    try {
+      await api.post<ExpenseDto>('/expenses', {
+        category: expenseToCorrect.category,
+        title: `Correction: ${expenseToCorrect.title}`,
+        amount: -parsedDeduction,
+        expenseDate: getTodayDhaka(),
+        reason: correctionReason.trim(),
+        correctsExpenseId: expenseToCorrect.id,
+        messId: activeMembership.messId,
+      });
+
+      setFeedback({
+        type: 'success',
+        message: `Successfully recorded correction of -৳${parsedDeduction.toFixed(2)} for "${expenseToCorrect.title}".`,
+      });
+      setExpenseToCorrect(null);
+      setCorrectionAmount('');
+      setCorrectionReason('');
+      await fetchExpenses();
+    } catch (err: any) {
+      console.error('Failed to create correction:', err);
+      setFeedback({
+        type: 'error',
+        message: err.message || 'Failed to record correction entry.',
       });
     } finally {
-      setIsDeleting(false);
+      setIsSubmittingCorrection(false);
     }
   };
 
@@ -337,8 +297,6 @@ export const ManagerExpenseScreen: React.FC = () => {
         searchQuery === '' ||
         exp.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
         exp.recordedByName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (exp.targetMemberName &&
-          exp.targetMemberName.toLowerCase().includes(searchQuery.toLowerCase())) ||
         (exp.notes && exp.notes.toLowerCase().includes(searchQuery.toLowerCase()));
       return matchCategory && matchSearch;
     });
@@ -541,84 +499,78 @@ export const ManagerExpenseScreen: React.FC = () => {
             </div>
           ) : (
             filteredExpenses.map((exp) => {
-              const catConfig = CATEGORIES.find((c) => c.id === exp.category);
+              const isCorr = exp.isCorrection || !!exp.correctsExpenseId || exp.amount < 0;
+              const catConfig = ALL_CATEGORY_CONFIGS[exp.category];
               return (
                 <div
                   key={exp.id}
-                  className="bg-white border border-slate-border rounded-card p-4 shadow-subtle flex flex-col gap-2.5"
+                  className={clsx(
+                    'bg-white border rounded-card p-4 shadow-subtle flex flex-col gap-2.5',
+                    isCorr ? 'border-rose-300 bg-rose-50/20' : 'border-slate-border'
+                  )}
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <span
-                      className={clsx(
-                        'inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold border',
-                        catConfig?.badgeStyle || 'bg-slate-100 text-slate-700 border-slate-200'
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {isCorr ? (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold border bg-rose-50 text-rose-700 border-rose-300">
+                          CORRECTION
+                        </span>
+                      ) : (
+                        <span
+                          className={clsx(
+                            'inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold border',
+                            catConfig?.badgeStyle || 'bg-slate-100 text-slate-700 border-slate-200'
+                          )}
+                        >
+                          {catConfig?.shortLabel || exp.category}
+                        </span>
                       )}
-                    >
-                      {catConfig?.shortLabel || exp.category}
-                    </span>
+                    </div>
                     <div className="flex items-center gap-2">
                       <span className="text-xs font-semibold text-slate-muted">{exp.expenseDate}</span>
-                      <button
-                        type="button"
-                        onClick={() => setExpenseToDelete(exp)}
-                        className="min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-status-error hover:bg-status-error/10 rounded-full transition-colors"
-                        title="Delete expense"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      {!isCorr && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExpenseToCorrect(exp);
+                            setCorrectionAmount('');
+                            setCorrectionReason('');
+                          }}
+                          className="px-2.5 py-1 text-xs font-semibold text-terracotta border border-terracotta/40 rounded-full hover:bg-terracotta/10 transition-colors"
+                          title="Record negative correction"
+                        >
+                          Correct
+                        </button>
+                      )}
                     </div>
                   </div>
 
                   <div className="flex items-baseline justify-between gap-2">
-                    <h4 className="font-bold text-slate-deep text-sm leading-tight flex-1">{exp.title}</h4>
-                    <span className="font-display font-extrabold text-base text-slate-deep shrink-0">
-                      ৳{exp.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                    <div className="flex-1">
+                      <h4 className="font-bold text-slate-deep text-sm leading-tight">{exp.title}</h4>
+                      {isCorr && (
+                        <span className="text-[11px] font-semibold text-rose-700 block mt-0.5">
+                          Linked to: {exp.correctedExpenseTitle || 'Original expense'}
+                        </span>
+                      )}
+                    </div>
+                    <span
+                      className={clsx(
+                        'font-display font-extrabold text-base shrink-0',
+                        isCorr ? 'text-rose-700' : 'text-slate-deep'
+                      )}
+                    >
+                      {isCorr ? '-' : ''}৳{Math.abs(exp.amount).toLocaleString('en-US', { minimumFractionDigits: 2 })}
                     </span>
                   </div>
 
                   {/* Accounting Allocation */}
                   <div className="text-xs">
-                    {exp.category === 'INDIVIDUAL_DIRECT' && (
-                      <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-purple-50 text-purple-800 text-[11px] font-medium border border-purple-200 w-full">
-                        <UserCheck className="w-3.5 h-3.5 text-purple-600 shrink-0" />
-                        <span>
-                          Charged 100% to:{' '}
-                          <strong>
-                            {(() => {
-                              const target = members.find((m) => m.userId === exp.targetMemberId);
-                              const name = exp.targetMemberName || target?.fullName || 'Specific Member';
-                              const room = target?.roomNumber;
-                              return room ? `${name} (Room ${room})` : name;
-                            })()}
-                          </strong>
-                        </span>
-                      </div>
-                    )}
-
-                    {(exp.category === 'AD_HOC_SPECIAL' || exp.category === 'OTHER') && (
-                      <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-amber-50 text-amber-800 text-[11px] font-medium border border-amber-200 w-full">
-                        <Users className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                        <span>
-                          Opt-in Split:{' '}
-                          {exp.participantIds && exp.participantIds.length > 0 ? (
-                            <>
-                              <strong>{exp.participantIds.length}</strong> participants (৳
-                              {(exp.amount / exp.participantIds.length).toFixed(2)}/each)
-                            </>
-                          ) : (
-                            <span>All members (৳{(exp.amount / (members.length || 1)).toFixed(2)}/each)</span>
-                          )}
-                        </span>
-                      </div>
-                    )}
-
-                    {exp.category === 'FIXED_OVERHEAD' && (
+                    {exp.category === 'FIXED_OVERHEAD' ? (
                       <span className="text-[11px] text-blue-700 font-medium">
                         Equal 1/N overhead share among all active members
                       </span>
-                    )}
-
-                    {exp.category === 'MEAL_VARIABLE' && (
+                    ) : (
                       <span className="text-[11px] text-emerald-700 font-medium">
                         Pooled meal cost → factors into meal rate
                       </span>
@@ -682,73 +634,52 @@ export const ManagerExpenseScreen: React.FC = () => {
                 </tr>
               ) : (
                 filteredExpenses.map((exp) => {
-                  const catConfig = CATEGORIES.find((c) => c.id === exp.category);
+                  const isCorr = exp.isCorrection || !!exp.correctsExpenseId || exp.amount < 0;
+                  const catConfig = ALL_CATEGORY_CONFIGS[exp.category];
                   return (
                     <tr
                       key={exp.id}
-                      className="hover:bg-canvas-tint/40 transition-colors"
+                      className={clsx(
+                        'transition-colors',
+                        isCorr ? 'bg-rose-50/30 hover:bg-rose-50/50' : 'hover:bg-canvas-tint/40'
+                      )}
                     >
                       <td className="p-3 font-semibold text-slate-deep whitespace-nowrap">
                         {exp.expenseDate}
                       </td>
                       <td className="p-3 whitespace-nowrap">
-                        <span
-                          className={clsx(
-                            'inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold border',
-                            catConfig?.badgeStyle || 'bg-slate-100 text-slate-700 border-slate-200'
-                          )}
-                        >
-                          {catConfig?.shortLabel || exp.category}
-                        </span>
+                        {isCorr ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold border bg-rose-50 text-rose-700 border-rose-300">
+                            CORRECTION
+                          </span>
+                        ) : (
+                          <span
+                            className={clsx(
+                              'inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold border',
+                              catConfig?.badgeStyle || 'bg-slate-100 text-slate-700 border-slate-200'
+                            )}
+                          >
+                            {catConfig?.shortLabel || exp.category}
+                          </span>
+                        )}
                       </td>
                       <td className="p-3">
                         <div className="font-bold text-slate-deep text-sm">
                           {exp.title}
                         </div>
+                        {isCorr && (
+                          <span className="text-[11px] font-semibold text-rose-700 block mt-0.5">
+                            Linked to: {exp.correctedExpenseTitle || 'Original expense'}
+                          </span>
+                        )}
 
                         {/* Accounting Allocation Label */}
                         <div className="mt-1">
-                          {exp.category === 'INDIVIDUAL_DIRECT' && (
-                            <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-purple-50 text-purple-800 text-[11px] font-medium border border-purple-200">
-                              <UserCheck className="w-3 h-3 text-purple-600" />
-                              <span>
-                                Charged 100% to:{' '}
-                                <strong>
-                                  {(() => {
-                                    const target = members.find((m) => m.userId === exp.targetMemberId);
-                                    const name = exp.targetMemberName || target?.fullName || 'Specific Member';
-                                    const room = target?.roomNumber;
-                                    return room ? `${name} — Room ${room}` : name;
-                                  })()}
-                                </strong>
-                              </span>
-                            </div>
-                          )}
-
-                          {(exp.category === 'AD_HOC_SPECIAL' || exp.category === 'OTHER') && (
-                            <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-amber-50 text-amber-800 text-[11px] font-medium border border-amber-200">
-                              <Users className="w-3 h-3 text-amber-600" />
-                              <span>
-                                Opt-in Split:{' '}
-                                {exp.participantIds && exp.participantIds.length > 0 ? (
-                                  <>
-                                    <strong>{exp.participantIds.length}</strong> participants (৳
-                                    {(exp.amount / exp.participantIds.length).toFixed(2)}/each)
-                                  </>
-                                ) : (
-                                  <span>All members (৳{(exp.amount / (members.length || 1)).toFixed(2)}/each)</span>
-                                )}
-                              </span>
-                            </div>
-                          )}
-
-                          {exp.category === 'FIXED_OVERHEAD' && (
+                          {exp.category === 'FIXED_OVERHEAD' ? (
                             <span className="text-[11px] text-blue-700 font-medium">
                               Equal 1/N overhead share among all active members
                             </span>
-                          )}
-
-                          {exp.category === 'MEAL_VARIABLE' && (
+                          ) : (
                             <span className="text-[11px] text-emerald-700 font-medium">
                               Pooled meal cost → factors into meal rate
                             </span>
@@ -770,19 +701,32 @@ export const ManagerExpenseScreen: React.FC = () => {
                         {exp.recordedByName}
                       </td>
                       <td className="p-3 text-right whitespace-nowrap">
-                        <span className="font-display font-extrabold text-sm sm:text-base text-slate-deep">
-                          ৳{exp.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                        <span
+                          className={clsx(
+                            'font-display font-extrabold text-sm sm:text-base',
+                            isCorr ? 'text-rose-700' : 'text-slate-deep'
+                          )}
+                        >
+                          {isCorr ? '-' : ''}৳{Math.abs(exp.amount).toLocaleString('en-US', { minimumFractionDigits: 2 })}
                         </span>
                       </td>
                       <td className="p-3 text-center whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => setExpenseToDelete(exp)}
-                          className="p-1.5 text-slate-400 hover:text-status-error hover:bg-status-error/10 rounded transition-colors inline-flex items-center justify-center"
-                          title="Delete expense"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {!isCorr ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setExpenseToCorrect(exp);
+                              setCorrectionAmount('');
+                              setCorrectionReason('');
+                            }}
+                            className="px-2.5 py-1 text-xs font-semibold text-terracotta border border-terracotta/40 rounded hover:bg-terracotta/10 transition-colors"
+                            title="Record negative correction"
+                          >
+                            Correct
+                          </button>
+                        ) : (
+                          <span className="text-xs text-slate-muted">—</span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -815,11 +759,6 @@ export const ManagerExpenseScreen: React.FC = () => {
                     type="button"
                     onClick={() => {
                       setNewCategory(cat.id);
-                      if ((cat.id === 'AD_HOC_SPECIAL' || cat.id === 'OTHER') && participantIds.length === 0) {
-                        setParticipantIds(
-                          members.filter((m) => m.status === 'ACTIVE').map((m) => m.userId)
-                        );
-                      }
                     }}
                     className={clsx(
                       'text-left p-3 rounded-card border transition-all text-xs flex flex-col justify-between',
@@ -848,106 +787,12 @@ export const ManagerExpenseScreen: React.FC = () => {
             </div>
           </div>
 
-          {/* Conditional Allocation: INDIVIDUAL_DIRECT */}
-          {newCategory === 'INDIVIDUAL_DIRECT' && (
-            <div className="p-3.5 rounded-card bg-purple-50/70 border border-purple-200 space-y-2">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-purple-900">
-                <UserCheck className="w-4 h-4 text-purple-700" />
-                <span>Assign Direct Charge to Target Member</span>
-              </div>
-              <p className="text-[11px] text-purple-700">
-                This expense will be charged 100% directly to this selected member's bill. It is excluded from the general meal rate.
-              </p>
-              <div>
-                <Select
-                  value={targetMemberId}
-                  onChange={(e) => setTargetMemberId(e.target.value)}
-                  options={[
-                    { value: '', label: '-- Select Member to Charge 100% --' },
-                    ...members.map((m) => ({
-                      value: m.userId,
-                      label: `${m.fullName} — Room ${m.roomNumber || 'N/A'} (${m.role})`,
-                    })),
-                  ]}
-                  required
-                />
-              </div>
-            </div>
-          )}
-
-          {/* Conditional Allocation: AD_HOC_SPECIAL or OTHER */}
-          {(newCategory === 'AD_HOC_SPECIAL' || newCategory === 'OTHER') && (
-            <div className="p-3.5 rounded-card bg-amber-50/70 border border-amber-200 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-amber-900">
-                  <Users className="w-4 h-4 text-amber-700" />
-                  <span>Opt-In Event Participants ({participantIds.length} Selected)</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={toggleSelectAllParticipants}
-                  className="text-[11px] font-bold text-amber-800 hover:text-amber-900 underline"
-                >
-                  {participantIds.length === members.filter((m) => m.status === 'ACTIVE').length
-                    ? 'Deselect All'
-                    : 'Select All Active'}
-                </button>
-              </div>
-              <div className="p-2.5 rounded-input bg-amber-100/60 border border-amber-300 text-[11px] text-amber-900 space-y-1">
-                <p className="font-semibold">
-                  Other expenses are split only among selected participants (like Ad-Hoc/Special). Leave participants empty to split equally across all members.
-                </p>
-                {participantIds.length === 0 ? (
-                  <p className="text-amber-800 italic">No participants selected → expense will be split equally across all active mess members.</p>
-                ) : (
-                  <p className="text-amber-800">
-                    The total cost will be split equally among only the {participantIds.length} selected participant(s). Non-participants pay ৳0.
-                  </p>
-                )}
-                {parseFloat(newAmount) > 0 && participantIds.length > 0 && (
-                  <strong className="block text-amber-950 font-bold mt-0.5">
-                    Estimated share: ৳{(parseFloat(newAmount) / participantIds.length).toFixed(2)} per participant.
-                  </strong>
-                )}
-              </div>
-
-              {/* Participant Checkbox Grid */}
-              <div className="max-h-40 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5 pr-1 bg-white p-2 rounded border border-amber-200">
-                {members.map((m) => {
-                  const isChecked = participantIds.includes(m.userId);
-                  return (
-                    <button
-                      key={m.userId}
-                      type="button"
-                      onClick={() => toggleParticipant(m.userId)}
-                      className={clsx(
-                        'flex items-center gap-2 p-1.5 rounded text-left text-xs transition-colors',
-                        isChecked
-                          ? 'bg-amber-100/60 text-amber-900 font-semibold'
-                          : 'hover:bg-slate-50 text-slate-700'
-                      )}
-                    >
-                      {isChecked ? (
-                        <CheckSquare className="w-4 h-4 text-amber-700 shrink-0" />
-                      ) : (
-                        <Square className="w-4 h-4 text-slate-400 shrink-0" />
-                      )}
-                      <span className="truncate">{m.fullName} — Room {m.roomNumber || 'N/A'}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
           {/* Conditional Info: FIXED_OVERHEAD */}
           {newCategory === 'FIXED_OVERHEAD' && (
             <div className="p-3 rounded-card bg-blue-50/70 border border-blue-200 flex items-start gap-2 text-xs text-blue-800">
               <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
               <div>
-                <strong>Fixed Overhead Accounting:</strong> This expense is divided equally (1/N) across all{' '}
-                {members.filter((m) => m.status === 'ACTIVE').length || 1} active members in this mess cycle,
-                regardless of the number of meals eaten or days present.
+                <strong>Fixed Overhead Accounting:</strong> This expense (cook salary, gas, utilities, Wi-Fi, feasts, and picnics) is divided equally (1/N) across all active members in this mess cycle, regardless of meals eaten or days present.
               </div>
             </div>
           )}
@@ -1123,52 +968,77 @@ export const ManagerExpenseScreen: React.FC = () => {
         </div>
       </Modal>
 
-      {/* Delete Expense Confirmation Modal */}
+      {/* Create Negative Correction Modal */}
       <Modal
-        isOpen={!!expenseToDelete}
-        onClose={() => !isDeleting && setExpenseToDelete(null)}
-        title="Delete Expense Record"
-        maxWidth="sm"
+        isOpen={!!expenseToCorrect}
+        onClose={() => !isSubmittingCorrection && setExpenseToCorrect(null)}
+        title="Record Expense Correction (Negative Entry)"
+        maxWidth="md"
       >
-        <div className="space-y-4">
-          <div className="p-4 rounded-card bg-status-error/10 border border-status-error/20 flex items-start gap-3">
-            <Trash2 className="w-5 h-5 text-status-error shrink-0 mt-0.5" />
-            <div className="text-xs text-slate-deep space-y-1">
-              <p className="font-bold text-sm">Delete this expense?</p>
-              <p className="text-slate-muted">
-                Are you sure you want to delete{' '}
-                <strong>"{expenseToDelete?.title}"</strong> for{' '}
-                <strong>
-                  ৳{expenseToDelete?.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                </strong>
-                ?
+        {expenseToCorrect && (
+          <form onSubmit={handleCreateCorrection} className="space-y-4">
+            <div className="p-3.5 rounded-card bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+              <p className="font-bold">Correcting: "{expenseToCorrect.title}"</p>
+              <p>
+                Original Amount: <strong>৳{expenseToCorrect.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong> ({expenseToCorrect.category})
               </p>
-              <p className="text-slate-muted">
-                This will immediately remove it from all mess financial calculations and restore the correct meal rate and member balances.
+              <p className="text-amber-800">
+                Expenses cannot be edited or deleted. A correction adds a negative entry that references this expense and reduces its category total.
               </p>
             </div>
-          </div>
 
-          <div className="flex items-center justify-end gap-3 pt-2">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setExpenseToDelete(null)}
-              disabled={isDeleting}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              variant="primary"
-              onClick={handleDeleteExpense}
-              isLoading={isDeleting}
-              className="bg-status-error hover:bg-red-700 text-white border-transparent"
-            >
-              Confirm Delete
-            </Button>
-          </div>
-        </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-deep mb-1">
+                Deduction Amount (৳) <span className="text-terracotta">*</span>
+              </label>
+              <Input
+                type="number"
+                step="0.01"
+                min="0.01"
+                max={expenseToCorrect.amount}
+                placeholder="Enter amount to deduct"
+                value={correctionAmount}
+                onChange={(e) => setCorrectionAmount(e.target.value)}
+                required
+              />
+              <span className="text-[11px] text-slate-muted block mt-1">
+                Will be recorded as -৳{parseFloat(correctionAmount) > 0 ? parseFloat(correctionAmount).toFixed(2) : '0.00'}
+              </span>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-deep mb-1">
+                Reason for Correction <span className="text-terracotta">*</span>
+              </label>
+              <textarea
+                className="w-full px-3 py-2 text-xs border border-slate-border rounded-input focus:outline-none focus:ring-1 focus:ring-terracotta"
+                rows={3}
+                placeholder="Explain why this correction is being made (e.g., receipt overcharge, kitchen return)..."
+                value={correctionReason}
+                onChange={(e) => setCorrectionReason(e.target.value)}
+                required
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setExpenseToCorrect(null)}
+                disabled={isSubmittingCorrection}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                isLoading={isSubmittingCorrection}
+              >
+                Submit Correction
+              </Button>
+            </div>
+          </form>
+        )}
       </Modal>
     </div>
   );

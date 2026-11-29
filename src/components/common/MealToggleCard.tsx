@@ -14,6 +14,8 @@ export interface MealToggleCardProps {
   onToggleMeal: (isOn: boolean) => void;
   guestCount: number;
   onGuestCountChange: (count: number) => void;
+  onBookGuestMeals?: () => void;
+  isBookingGuests?: boolean;
   notes?: string;
   onNotesChange?: (notes: string) => void;
   menuItemName?: string;
@@ -33,6 +35,8 @@ export const MealToggleCard: React.FC<MealToggleCardProps> = ({
   onToggleMeal,
   guestCount,
   onGuestCountChange,
+  onBookGuestMeals,
+  isBookingGuests = false,
   notes,
   onNotesChange,
   menuItemName,
@@ -185,6 +189,16 @@ export const MealToggleCard: React.FC<MealToggleCardProps> = ({
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
+          {onBookGuestMeals && guestCount > 0 && (
+            <button
+              type="button"
+              onClick={onBookGuestMeals}
+              disabled={disabled || isBookingGuests}
+              className="ml-1 px-2.5 h-7 rounded-full bg-terracotta text-white text-[11px] font-bold hover:opacity-90 disabled:opacity-50 transition-all"
+            >
+              {isBookingGuests ? 'Booking...' : 'Book'}
+            </button>
+          )}
         </div>
       </div>
 

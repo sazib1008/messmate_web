@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
+import { getTodayDhaka } from '../../utils/dhakaDate';
 import type { MealDto } from '../../types';
 
 interface Props {
@@ -18,6 +19,7 @@ const DEFAULT_STATE = {
   // Step 1
   name: '',
   address: '',
+  startDate: getTodayDhaka(),
   // Step 2
   breakfastEnabled: false,
   lunchEnabled: true,
@@ -99,6 +101,7 @@ export const CreateMealFlow: React.FC<Props> = ({ onBack, onCreated }) => {
         combinedSessionRule: form.combinedSessionRule,
         currency: form.currency,
         targetActiveDays: form.targetActiveDays,
+        startDate: form.startDate || getTodayDhaka(),
       });
       setCreatedMeal(meal);
       setStep('success');
@@ -396,6 +399,22 @@ export const CreateMealFlow: React.FC<Props> = ({ onBack, onCreated }) => {
                   placeholder="e.g. 123 University Road, Mirpur"
                   className="w-full h-11 px-4 rounded-input border border-slate-border bg-slate-50 text-sm text-slate-deep placeholder-slate-muted focus:outline-none focus:ring-2 focus:ring-terracotta/40 focus:border-terracotta/60 transition-all"
                 />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-muted uppercase tracking-wide mb-1.5">
+                  Start Date (Asia/Dhaka)
+                </label>
+                <input
+                  type="date"
+                  min={getTodayDhaka()}
+                  value={form.startDate}
+                  onChange={e => update('startDate', e.target.value)}
+                  className="w-full h-11 px-4 rounded-input border border-slate-border bg-slate-50 text-sm text-slate-deep focus:outline-none focus:ring-2 focus:ring-terracotta/40 focus:border-terracotta/60 transition-all"
+                />
+                <p className="text-[11px] text-slate-muted mt-1">
+                  Future start dates keep the mess in <strong>SETUP</strong> phase until the start date so members can join and deposit first.
+                </p>
               </div>
 
               <div className="grid grid-cols-2 gap-3">

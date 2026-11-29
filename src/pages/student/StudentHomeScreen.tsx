@@ -1,13 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Sparkles,
   PlusCircle,
   History,
   Calendar,
   Users,
-  Vote,
   RefreshCw,
   CheckCircle2,
+  Clock,
+  Lock,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../api/client';
@@ -59,20 +60,27 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({
   });
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [mealStatusError, setMealStatusError] = useState<string | null>(null);
+  const [bookingGuestSession, setBookingGuestSession] = useState<string | null>(null);
 
   // Always use Asia/Dhaka calendar date — toISOString() gives UTC which is one
   // day behind between midnight and 6 AM Dhaka time.
   const todayStr = getTodayDhaka();
 
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     if (!activeMembership) return;
     setIsLoading(true);
+    setMealStatusError(null);
     try {
       // 1. Fetch calculation preview for running meal rate and balance
-      const calcData = await api.get<CalculationPreviewDto>(
-        `/calculations/preview?messId=${activeMembership.messId}`
-      );
-      setCalculation(calcData);
+      try {
+        const calcData = await api.get<CalculationPreviewDto>(
+          `/calculations/preview?messId=${activeMembership.messId}`
+        );
+        setCalculation(calcData);
+      } catch (calcErr) {
+        console.error('Error loading calculation preview:', calcErr);
+      }
 
       // 2. Fetch active cycle info
       try {
@@ -84,11 +92,17 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({
         // Optional
       }
 
-      // 3. Fetch student's meal status for today
-      const mealStatuses = await api.get<DailyMealStatusDto[]>(
-        `/meals/my-status?startDate=${todayStr}&endDate=${todayStr}`
-      );
-      setTodayMeals(mealStatuses);
+      // 3. Fetch student's meal status for today (isolated so other failures never hide meal state)
+      try {
+        const mealStatuses = await api.get<DailyMealStatusDto[]>(
+          `/meals/my-status?startDate=${todayStr}&endDate=${todayStr}`
+        );
+        setTodayMeals(mealStatuses);
+      } catch (mealErr: any) {
+        console.error('Error loading meal statuses:', mealErr);
+        setTodayMeals([]);
+        setMealStatusError(mealErr?.message || 'Unable to load meal status from server.');
+      }
 
       // 4. Fetch weekly menu to get today's course details
       try {
@@ -109,25 +123,29 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({
       } catch {
         // Optional fallback to default settings
       }
-    } catch (err: any) {
-      console.error('Error loading dashboard data:', err);
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [activeMembership, todayStr]);
 
   useEffect(() => {
     fetchData();
-  }, [activeMembership]);
+  }, [fetchData]);
 
   // Find student's personal calculation summary
-  const mySummary = calculation?.memberSummaries.find((m) => m.userId === user?.id);
+  const mySummary = useMemo(
+    () => calculation?.memberSummaries.find((m) => m.userId === user?.id),
+    [calculation, user?.id]
+  );
+  const messPhase = activeCycle?.messPhase ?? activeMembership?.messPhase ?? 'ACTIVE';
+  const isPassive = messPhase === 'PASSIVE';
   const isRateVolatile = calculation?.isRateVolatile || (!calculation?.final && (calculation?.totalCountedUnits ?? 0) < 15);
 
-  // Helper to check if a meal session is ON for today (resolved by backend EffectiveMealService)
-  const isSessionOn = (session: 'BREAKFAST' | 'LUNCH' | 'DINNER'): boolean => {
+  // Resolve a session's status strictly from server data; returns null if missing (never invent ON or OFF)
+  const getSessionStatus = (session: 'BREAKFAST' | 'LUNCH' | 'DINNER'): boolean | null => {
     const found = todayMeals.find((m) => m.session === session);
-    return found ? found.status === 'ON' : false;
+    if (!found) return null;
+    return found.currentStateToday ? found.currentStateToday === 'ON' : found.status === 'ON';
   };
 
   const handleToggleMeal = async (session: 'BREAKFAST' | 'LUNCH' | 'DINNER', newStatus: boolean) => {
@@ -162,6 +180,35 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({
     }
   };
 
+  const handleBookGuestMeal = async (session: 'BREAKFAST' | 'LUNCH' | 'DINNER') => {
+    const count = guestCounts[session] || 0;
+    if (count <= 0) return;
+    setActionError(null);
+    setActionSuccess(null);
+    setBookingGuestSession(session);
+    try {
+      await api.post('/meals/guest', {
+        date: todayStr,
+        session,
+        guestCount: count,
+        notes: notes[session]?.trim() || null,
+      });
+      setGuestCounts((prev) => ({ ...prev, [session]: 0 }));
+      setNotes((prev) => ({ ...prev, [session]: '' }));
+      setActionSuccess(`Booked ${count} guest meal(s) for ${session.toLowerCase()} today.`);
+      setTimeout(() => setActionSuccess(null), 4000);
+      if (activeMembership) {
+        api.get<CalculationPreviewDto>(`/calculations/preview?messId=${activeMembership.messId}`)
+          .then(setCalculation)
+          .catch(() => {});
+      }
+    } catch (err: any) {
+      setActionError(err.message || `Failed to book guest meal for ${session}.`);
+    } finally {
+      setBookingGuestSession(null);
+    }
+  };
+
   const getMenuItem = (session: 'BREAKFAST' | 'LUNCH' | 'DINNER') => {
     return todayMenu.find((i) => i.session === session);
   };
@@ -176,8 +223,8 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({
 
   const activeSessions = getActiveSessionList(diningConfig);
 
-  const mealsOnCount = activeSessions.filter((s) =>
-    isSessionOn(s.session as 'BREAKFAST' | 'LUNCH' | 'DINNER')
+  const mealsOnCount = activeSessions.filter(
+    (s) => getSessionStatus(s.session as 'BREAKFAST' | 'LUNCH' | 'DINNER') === true
   ).length;
 
   const greetingTime = (): string => {
@@ -192,10 +239,16 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({
       {/* 1. Hero & Welcome Section */}
       <section className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 mb-1.5">
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-sage-tint text-sage text-xs font-bold font-body">
+          <div className="flex items-center gap-2 mb-1.5 flex-wrap">
+            <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold font-body ${
+              messPhase === 'SETUP'
+                ? 'bg-amber-100 text-amber-800'
+                : messPhase === 'PASSIVE'
+                ? 'bg-slate-200 text-slate-700'
+                : 'bg-sage-tint text-sage'
+            }`}>
               <Sparkles className="w-3 h-3" />
-              {activeMembership?.messName || 'Mess'} Active
+              {activeMembership?.messName || 'Mess'} • {messPhase}
             </span>
             <span className="text-xs text-slate-muted font-medium">
               Today: {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })}
@@ -241,6 +294,49 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({
         <Alert type="error" onDismiss={() => setActionError(null)}>
           {actionError}
         </Alert>
+      )}
+
+      {/* Mess Lifecycle Phase Banners */}
+      {messPhase === 'SETUP' && (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-subtle">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-100 flex items-center justify-center text-amber-800 shrink-0">
+              <Clock className="w-5 h-5" />
+            </div>
+            <div>
+              <h4 className="text-sm font-bold text-amber-950">
+                Mess in SETUP Phase
+              </h4>
+              <p className="text-xs text-amber-800 mt-0.5">
+                Dining starts on <strong>{activeCycle?.startDate || activeMembership?.startDate || 'the scheduled date'}</strong>. You can submit deposits and configure your starting meal preferences now.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {messPhase === 'PASSIVE' && (
+        <div className="bg-slate-100 border border-slate-300 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-subtle">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-slate-200 flex items-center justify-center text-slate-700 shrink-0">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div>
+              <h4 className="text-sm font-bold text-slate-deep">
+                Mess Term Concluded (PASSIVE)
+              </h4>
+              <p className="text-xs text-slate-muted mt-0.5">
+                The 30-day term ended on <strong>{activeCycle?.scheduledEndDate || activeMembership?.endDate || 'cycle end'}</strong>. Meal toggles and deposits are now closed; statements remain read-only.
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={onNavigateToAccount}
+            className="w-full sm:w-auto px-3.5 py-2 bg-slate-deep hover:opacity-90 text-white text-xs font-semibold rounded-lg shrink-0 transition-colors shadow-subtle text-center min-h-[40px] flex items-center justify-center"
+          >
+            View Final Statement
+          </button>
+        </div>
       )}
 
       {/* Cycle Status Banners */}
@@ -313,30 +409,6 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({
           </Alert>
         )
       )}
-
-      {/* Community Announcement Banner from Stitch */}
-      <section className="bg-gradient-to-r from-sage/15 via-sage/10 to-canvas-tint border border-sage/30 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-subtle">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-sage text-white flex items-center justify-center shrink-0 shadow-subtle">
-            <Vote className="w-5 h-5" />
-          </div>
-          <div>
-            <span className="text-[11px] font-bold uppercase tracking-wider text-sage block">
-              Governance & Dining Poll
-            </span>
-            <p className="text-xs sm:text-sm font-semibold text-slate-deep">
-              Special Weekend Feast voting is open! Primary Manager transfer proposal under review.
-            </p>
-          </div>
-        </div>
-        <button
-          onClick={onNavigateToCalendar}
-          className="inline-flex items-center gap-1.5 px-4 py-2 bg-white hover:bg-slate-50 text-sage text-xs font-bold rounded-xl border border-sage/30 transition-all tactile-btn shrink-0 shadow-subtle"
-        >
-          <span>View Schedule</span>
-          <Calendar className="w-3.5 h-3.5" />
-        </button>
-      </section>
 
       {/* 2. BENTO GRID: Balance Card (5 Cols) + Today's Meal Status (7 Cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -471,6 +543,20 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({
                   <Skeleton key={i} variant="rectangular" height={110} />
                 ))}
               </div>
+            ) : mealStatusError ? (
+              <div className="p-6 text-center bg-red-50/70 rounded-card border border-red-200 mt-4 space-y-3">
+                <p className="font-semibold text-red-800 text-sm">
+                  Unable to load today&apos;s meal status from the server
+                </p>
+                <p className="text-xs text-red-700">{mealStatusError}</p>
+                <button
+                  type="button"
+                  onClick={fetchData}
+                  className="inline-flex items-center px-4 py-1.5 rounded-button bg-terracotta text-white text-xs font-bold hover:opacity-90"
+                >
+                  Retry
+                </button>
+              </div>
             ) : activeSessions.length === 0 ? (
               <div className="p-8 text-center text-slate-muted bg-canvas-tint/40 rounded-card border border-dashed border-slate-border mt-4">
                 <p className="font-semibold text-slate-deep">No dining sessions currently enabled.</p>
@@ -489,8 +575,31 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({
                   const scheduledItem = getMenuItem(sessionKey);
                   const isCutoff = isSessionCutoffPassed(sessionConfig.cutoffTime, todayStr);
                   const mealData = todayMeals.find((m) => m.session === sessionKey);
-                  const isMealOn = mealData ? (mealData.currentStateToday ? mealData.currentStateToday === 'ON' : mealData.status === 'ON') : true;
+                  const sessionStatus = getSessionStatus(sessionKey);
                   const pendingState = mealData?.pendingState ?? null;
+
+                  if (sessionStatus === null) {
+                    return (
+                      <div
+                        key={sessionConfig.session}
+                        className="p-4 rounded-card border border-amber-200 bg-amber-50/60 flex items-center justify-between gap-3"
+                      >
+                        <div>
+                          <p className="text-sm font-bold text-slate-deep">{titleCaseName}</p>
+                          <p className="text-xs text-amber-800 mt-0.5">
+                            Meal status unavailable from server. Reload to verify before toggling.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={fetchData}
+                          className="px-3 py-1.5 rounded-button border border-amber-300 bg-white text-xs font-bold text-slate-deep hover:bg-amber-50"
+                        >
+                          Reload
+                        </button>
+                      </div>
+                    );
+                  }
 
                   return (
                     <MealToggleCard
@@ -503,7 +612,7 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({
                         sessionConfig.session
                       )}
                       cutoffTime={formatTime12h(sessionConfig.cutoffTime)}
-                      isMealOn={isMealOn}
+                      isMealOn={sessionStatus}
                       pendingState={pendingState}
                       isCutoffPassed={isCutoff}
                       onToggleMeal={(isOn) => handleToggleMeal(sessionKey, isOn)}
@@ -511,6 +620,9 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({
                       onGuestCountChange={(c) =>
                         setGuestCounts((prev) => ({ ...prev, [sessionKey]: c }))
                       }
+                      onBookGuestMeals={() => handleBookGuestMeal(sessionKey)}
+                      isBookingGuests={bookingGuestSession === sessionKey}
+                      disabled={isPassive}
                       notes={notes[sessionKey] || ''}
                       onNotesChange={(n) =>
                         setNotes((prev) => ({ ...prev, [sessionKey]: n }))
@@ -525,7 +637,7 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({
           </div>
 
           <div className="mt-6 pt-4 border-t border-slate-border/50 flex items-center justify-between text-xs text-slate-muted">
-            <span>Missed a cutoff? Contact hall manager.</span>
+            <span>Missed a cutoff? Your toggle will apply starting tomorrow.</span>
             <button
               type="button"
               onClick={onNavigateToCalendar}

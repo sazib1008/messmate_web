@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Users,
   Search,
@@ -13,6 +13,7 @@ import type {
   MemberDto,
   CalculationPreviewDto,
   MemberSummaryDto,
+  ActiveCycleDto,
 } from '../../types';
 import {
   Card,
@@ -40,33 +41,28 @@ export const ManagerMemberScreen: React.FC = () => {
   const [isSavingRoom, setIsSavingRoom] = useState(false);
 
   // Action states
+  const [activeCycle, setActiveCycle] = useState<ActiveCycleDto | null>(null);
   const [actionMember, setActionMember] = useState<MemberDto | null>(null);
-  const [actionType, setActionType] = useState<'promote' | 'demote' | 'remove' | null>(null);
+  const [actionType, setActionType] = useState<'nominateManager' | 'makeChef' | 'makeMember' | 'remove' | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
   } | null>(null);
 
-  useEffect(() => {
-    fetchMembersAndFinancials();
-  }, [activeMembership?.messId]);
-
-  const fetchMembersAndFinancials = async () => {
+  const fetchMembersAndFinancials = useCallback(async () => {
     if (!activeMembership?.messId) return;
     setIsLoading(true);
     try {
-      // 1. Fetch mess members
-      const membersData = await api.get<MemberDto[]>(
-        `/messes/${activeMembership.messId}/members`
-      );
+      // 1. Fetch mess members, calculation preview, and cycle phase
+      const [membersData, calcData, cycleData] = await Promise.all([
+        api.get<MemberDto[]>(`/messes/${activeMembership.messId}/members`),
+        api.get<CalculationPreviewDto>(`/calculations/preview?messId=${activeMembership.messId}`),
+        api.get<ActiveCycleDto>(`/cycles/active?messId=${activeMembership.messId}`).catch(() => null),
+      ]);
       setMembers(membersData);
-
-      // 2. Fetch calculation preview for running balances
-      const calcData = await api.get<CalculationPreviewDto>(
-        `/calculations/preview?messId=${activeMembership.messId}`
-      );
       setCalculation(calcData);
+      if (cycleData) setActiveCycle(cycleData);
     } catch (err: any) {
       console.error('Failed to load members:', err);
       setFeedback({
@@ -76,7 +72,18 @@ export const ManagerMemberScreen: React.FC = () => {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [activeMembership?.messId]);
+
+  useEffect(() => {
+    fetchMembersAndFinancials();
+  }, [fetchMembersAndFinancials]);
+
+  const messPhase = activeCycle?.messPhase ?? activeMembership?.messPhase ?? 'ACTIVE';
+  const isOwner = activeMembership?.role === 'OWNER' || activeMembership?.role === 'PRIMARY_MANAGER';
+  const hasSecondManager = useMemo(
+    () => members.some((m) => m.status === 'ACTIVE' && m.role === 'MANAGER'),
+    [members]
+  );
 
   const handleExecuteRoleChange = async () => {
     if (!actionMember || !actionType || !activeMembership?.messId) return;
@@ -84,23 +91,32 @@ export const ManagerMemberScreen: React.FC = () => {
     setIsProcessing(true);
     setFeedback(null);
     try {
-      if (actionType === 'promote') {
-        await api.put(
-          `/messes/${activeMembership.messId}/members/${actionMember.id}/role`,
-          { role: 'MANAGER' }
+      if (actionType === 'nominateManager') {
+        await api.post(
+          `/messes/${activeMembership.messId}/nominate-manager/${actionMember.id}`,
+          {}
         );
         setFeedback({
           type: 'success',
-          message: `Successfully promoted ${actionMember.fullName} to Manager.`,
+          message: `Successfully nominated ${actionMember.fullName} as the 2nd Manager for this mess term.`,
         });
-      } else if (actionType === 'demote') {
+      } else if (actionType === 'makeChef') {
         await api.put(
           `/messes/${activeMembership.messId}/members/${actionMember.id}/role`,
-          { role: 'STUDENT' }
+          { role: 'CHEF' }
         );
         setFeedback({
           type: 'success',
-          message: `Reassigned ${actionMember.fullName} to Student role.`,
+          message: `Assigned ${actionMember.fullName} as Chef (excluded from meals and bills).`,
+        });
+      } else if (actionType === 'makeMember') {
+        await api.put(
+          `/messes/${activeMembership.messId}/members/${actionMember.id}/role`,
+          { role: 'MEMBER' }
+        );
+        setFeedback({
+          type: 'success',
+          message: `Reassigned ${actionMember.fullName} to Member role.`,
         });
       } else if (actionType === 'remove') {
         await api.delete(
@@ -108,7 +124,7 @@ export const ManagerMemberScreen: React.FC = () => {
         );
         setFeedback({
           type: 'success',
-          message: `Marked ${actionMember.fullName} as inactive/left for mid-cycle prorating.`,
+          message: `Scheduled removal for ${actionMember.fullName} effective tomorrow. Today's meals remain intact.`,
         });
       }
 
@@ -119,7 +135,7 @@ export const ManagerMemberScreen: React.FC = () => {
       console.error('Action failed:', err);
       setFeedback({
         type: 'error',
-        message: err.message || 'Operation failed. Check permissions.',
+        message: err.message || 'Operation failed. Check permissions or mess phase.',
       });
     } finally {
       setIsProcessing(false);
@@ -170,6 +186,10 @@ export const ManagerMemberScreen: React.FC = () => {
         roleFilter === 'ALL' ||
         (roleFilter === 'DELINQUENT'
           ? memberFinancialMap.get(m.userId)?.hasNegativeBalance
+          : roleFilter === 'MEMBER'
+          ? m.role === 'MEMBER' || m.role === 'STUDENT'
+          : roleFilter === 'OWNER'
+          ? m.role === 'OWNER' || m.role === 'PRIMARY_MANAGER'
           : m.role === roleFilter);
 
       const matchSearch =
@@ -182,7 +202,7 @@ export const ManagerMemberScreen: React.FC = () => {
       return matchRole && matchSearch;
     });
 
-    return [...list].sort((a, b) => {
+    return list.toSorted((a, b) => {
       if (sortBy === 'room') {
         const roomA = a.roomNumber || '';
         const roomB = b.roomNumber || '';
@@ -283,15 +303,15 @@ export const ManagerMemberScreen: React.FC = () => {
               All Members ({members.length})
             </button>
             <button
-              onClick={() => setRoleFilter('STUDENT')}
+              onClick={() => setRoleFilter('MEMBER')}
               className={clsx(
                 'px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all tactile-btn',
-                roleFilter === 'STUDENT'
+                roleFilter === 'MEMBER'
                   ? 'bg-terracotta text-white shadow-subtle'
                   : 'bg-canvas-tint text-slate-muted hover:bg-canvas-tint/80 border border-slate-border/60'
               )}
             >
-              Students ({members.filter((m) => m.role === 'STUDENT').length})
+              Members ({members.filter((m) => m.role === 'MEMBER' || m.role === 'STUDENT').length})
             </button>
             <button
               onClick={() => setRoleFilter('MANAGER')}
@@ -305,15 +325,15 @@ export const ManagerMemberScreen: React.FC = () => {
               Managers ({members.filter((m) => m.role === 'MANAGER').length})
             </button>
             <button
-              onClick={() => setRoleFilter('PRIMARY_MANAGER')}
+              onClick={() => setRoleFilter('OWNER')}
               className={clsx(
                 'px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all tactile-btn',
-                roleFilter === 'PRIMARY_MANAGER'
+                roleFilter === 'OWNER'
                   ? 'bg-terracotta text-white shadow-subtle'
                   : 'bg-canvas-tint text-slate-muted hover:bg-canvas-tint/80 border border-slate-border/60'
               )}
             >
-              Primary
+              Owner
             </button>
             {delinquentCount > 0 && (
               <button
@@ -373,8 +393,9 @@ export const ManagerMemberScreen: React.FC = () => {
             filteredMembers.map((m) => {
               const fin = memberFinancialMap.get(m.userId);
               const isDelinquent = fin?.hasNegativeBalance || false;
-              const isPrimary = m.role === 'PRIMARY_MANAGER';
+              const isPrimary = m.role === 'OWNER' || m.role === 'PRIMARY_MANAGER';
               const isSelf = m.email === user?.email;
+              const isRegularMember = m.role === 'MEMBER' || m.role === 'STUDENT';
 
               return (
                 <div
@@ -472,33 +493,46 @@ export const ManagerMemberScreen: React.FC = () => {
                   </div>
 
                   {/* Actions on Mobile */}
-                  {!isPrimary && !isSelf && (
-                    <div className="flex items-center gap-2 pt-1 border-t border-slate-border/50">
-                      {m.role === 'STUDENT' ? (
+                  {!isPrimary && !isSelf && m.status === 'ACTIVE' && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-border/50">
+                      {messPhase === 'SETUP' && isOwner && !hasSecondManager && isRegularMember && (
                         <button
                           type="button"
                           onClick={() => {
                             setActionMember(m);
-                            setActionType('promote');
+                            setActionType('nominateManager');
                           }}
                           className="flex-1 min-h-[40px] px-3 rounded-button text-xs font-semibold bg-terracotta-container/60 text-terracotta hover:bg-terracotta hover:text-white transition-colors flex items-center justify-center gap-1.5"
                         >
                           <ShieldCheck className="w-3.5 h-3.5" />
-                          <span>Promote to Manager</span>
+                          <span>Nominate 2nd Manager</span>
                         </button>
-                      ) : (
+                      )}
+                      {messPhase === 'SETUP' && isRegularMember && (
                         <button
                           type="button"
                           onClick={() => {
                             setActionMember(m);
-                            setActionType('demote');
+                            setActionType('makeChef');
                           }}
-                          className="flex-1 min-h-[40px] px-3 rounded-button text-xs font-semibold bg-slate-100 text-slate-muted hover:bg-slate-200 transition-colors flex items-center justify-center gap-1.5"
+                          className="flex-1 min-h-[40px] px-3 rounded-button text-xs font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 transition-colors flex items-center justify-center gap-1"
                         >
-                          <span>Demote to Student</span>
+                          <span>Assign Chef</span>
                         </button>
                       )}
-                      {m.status === 'ACTIVE' && (
+                      {messPhase === 'SETUP' && m.role === 'CHEF' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActionMember(m);
+                            setActionType('makeMember');
+                          }}
+                          className="flex-1 min-h-[40px] px-3 rounded-button text-xs font-semibold bg-slate-100 text-slate-muted hover:bg-slate-200 transition-colors flex items-center justify-center gap-1"
+                        >
+                          <span>Make Member</span>
+                        </button>
+                      )}
+                      {messPhase === 'ACTIVE' && m.role !== 'MANAGER' && (
                         <button
                           type="button"
                           onClick={() => {
@@ -554,8 +588,9 @@ export const ManagerMemberScreen: React.FC = () => {
                 filteredMembers.map((m) => {
                   const fin = memberFinancialMap.get(m.userId);
                   const isDelinquent = fin?.hasNegativeBalance || false;
-                  const isPrimary = m.role === 'PRIMARY_MANAGER';
+                  const isPrimary = m.role === 'OWNER' || m.role === 'PRIMARY_MANAGER';
                   const isSelf = m.email === user?.email;
+                  const isRegularMember = m.role === 'MEMBER' || m.role === 'STUDENT';
 
                   return (
                     <tr
@@ -664,44 +699,61 @@ export const ManagerMemberScreen: React.FC = () => {
                       <td className="p-3 text-right whitespace-nowrap">
                         {isPrimary ? (
                           <span className="text-[11px] text-slate-muted italic">
-                            Primary Authority
+                            Mess Owner
                           </span>
                         ) : isSelf ? (
                           <span className="text-[11px] text-slate-muted italic">
                             Your Account
                           </span>
+                        ) : m.role === 'MANAGER' ? (
+                          <span className="text-[11px] text-slate-muted italic">
+                            2nd Manager (Locked)
+                          </span>
                         ) : (
                           <div className="flex items-center justify-end gap-1.5">
-                            {m.role === 'STUDENT' ? (
+                            {messPhase === 'SETUP' && isOwner && !hasSecondManager && isRegularMember && (
                               <button
                                 onClick={() => {
                                   setActionMember(m);
-                                  setActionType('promote');
+                                  setActionType('nominateManager');
                                 }}
-                                title="Promote to Manager"
+                                title="Nominate 2nd Manager (SETUP only, irreversible)"
                                 className="p-1.5 rounded-button text-xs font-semibold bg-terracotta-container/40 text-terracotta hover:bg-terracotta hover:text-white transition-colors"
                               >
-                                Promote
+                                Nominate 2nd Mgr
                               </button>
-                            ) : (
+                            )}
+                            {messPhase === 'SETUP' && isRegularMember && (
                               <button
                                 onClick={() => {
                                   setActionMember(m);
-                                  setActionType('demote');
+                                  setActionType('makeChef');
                                 }}
-                                title="Demote to Student"
-                                className="p-1.5 rounded-button text-xs font-semibold bg-slate-100 text-slate-muted hover:bg-slate-200 transition-colors"
+                                title="Assign Chef Role (SETUP only)"
+                                className="p-1.5 rounded-button text-xs font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white transition-colors"
                               >
-                                Demote
+                                Make Chef
                               </button>
                             )}
-                            {m.status === 'ACTIVE' && (
+                            {messPhase === 'SETUP' && m.role === 'CHEF' && (
+                              <button
+                                onClick={() => {
+                                  setActionMember(m);
+                                  setActionType('makeMember');
+                                }}
+                                title="Reassign to Member"
+                                className="p-1.5 rounded-button text-xs font-semibold bg-slate-100 text-slate-muted hover:bg-slate-200 transition-colors"
+                              >
+                                Make Member
+                              </button>
+                            )}
+                            {messPhase === 'ACTIVE' && m.status === 'ACTIVE' && (
                               <button
                                 onClick={() => {
                                   setActionMember(m);
                                   setActionType('remove');
                                 }}
-                                title="Mark Left / Prorate"
+                                title="Remove Member (Effective Tomorrow)"
                                 className="p-1.5 rounded-button text-xs text-red-600 hover:bg-red-50 transition-colors"
                               >
                                 <UserX className="w-4 h-4" />
@@ -727,37 +779,41 @@ export const ManagerMemberScreen: React.FC = () => {
           setActionType(null);
         }}
         title={
-          actionType === 'promote'
-            ? 'Promote Member to Manager'
-            : actionType === 'demote'
-            ? 'Demote Manager to Student'
+          actionType === 'nominateManager'
+            ? 'Nominate 2nd Manager (Irreversible)'
+            : actionType === 'makeChef'
+            ? 'Assign Chef Role'
+            : actionType === 'makeMember'
+            ? 'Reassign Chef to Member'
             : 'Remove Member from Active Cycle'
         }
         maxWidth="sm"
       >
         <div className="space-y-4">
           <p className="text-xs text-slate-deep leading-relaxed">
-            {actionType === 'promote' && (
+            {actionType === 'nominateManager' && (
               <>
-                Are you sure you want to promote{' '}
-                <strong>{actionMember?.fullName}</strong> to the{' '}
-                <strong>Manager</strong> role? They will have full access to record
-                expenses, review student deposits, and edit weekly menus.
+                Are you sure you want to nominate{' '}
+                <strong>{actionMember?.fullName}</strong> as the{' '}
+                <strong>2nd Manager</strong>? Only 1 second manager may be nominated during SETUP and this role is <strong>irreversible</strong> for this mess term.
               </>
             )}
-            {actionType === 'demote' && (
+            {actionType === 'makeChef' && (
               <>
-                Are you sure you want to revert{' '}
-                <strong>{actionMember?.fullName}</strong> back to a regular{' '}
-                <strong>Student</strong> role? They will lose access to managerial
-                tools.
+                Assign <strong>{actionMember?.fullName}</strong> as{' '}
+                <strong>Chef</strong>? Chefs have access to the Kitchen Prep Station and are excluded from daily meal bookings, overhead N, and bills.
+              </>
+            )}
+            {actionType === 'makeMember' && (
+              <>
+                Reassign <strong>{actionMember?.fullName}</strong> back to a regular{' '}
+                <strong>Member</strong>?
               </>
             )}
             {actionType === 'remove' && (
               <>
-                Are you sure you want to mark{' '}
-                <strong>{actionMember?.fullName}</strong> as having left the mess?
-                Their dining costs for this cycle will be prorated up to today.
+                Are you sure you want to remove{' '}
+                <strong>{actionMember?.fullName}</strong>? Today&apos;s meals remain intact and removal takes effect tomorrow. Their MEAL_VARIABLE share will be calculated up to today plus 1/N FIXED_OVERHEAD.
               </>
             )}
           </p>
@@ -796,7 +852,7 @@ export const ManagerMemberScreen: React.FC = () => {
         <div className="space-y-4">
           <p className="text-xs text-slate-deep leading-relaxed">
             Assign or update the room/seat number for <strong>{editingRoomMember?.fullName}</strong>.
-            This ensures unambiguous identification for INDIVIDUAL_DIRECT charges and ledger accounting.
+            This ensures unambiguous identification across rosters and ledger accounting.
           </p>
 
           <div>

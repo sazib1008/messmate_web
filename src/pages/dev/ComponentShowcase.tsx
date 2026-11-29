@@ -368,7 +368,7 @@ export const ComponentShowcase: React.FC<ComponentShowcaseProps> = ({ onBack }) 
                   items={[
                     { id: 'components', label: 'All Components', count: 12 },
                     { id: 'meals', label: 'Meal Bookings' },
-                    { id: 'governance', label: 'Governance Votes', count: 1 },
+                    { id: 'roster', label: 'Member Roster', count: 1 },
                   ]}
                   activeId={activeTab}
                   onChange={setActiveTab}

@@ -108,16 +108,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenShowcase }) => {
             {isSignUp && (
               <>
                 <Input
+                  id="fullname"
+                  name="fullname"
                   label="Full Name"
                   placeholder="e.g. Tanvir Rahman"
+                  autoComplete="name"
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   leftIcon={<User className="w-4 h-4" />}
                   required
                 />
                 <Input
+                  id="phone"
+                  name="phone"
+                  type="tel"
                   label="Phone Number (Optional)"
                   placeholder="e.g. +88017XXXXXXXX"
+                  autoComplete="tel"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   leftIcon={<Phone className="w-4 h-4" />}
@@ -126,9 +133,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenShowcase }) => {
             )}
 
             <Input
+              id="email"
+              name="email"
               label="Email Address"
               type="email"
               placeholder="e.g. s1.arafat@messmate.com"
+              autoComplete="username"
+              spellCheck={false}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               leftIcon={<Mail className="w-4 h-4" />}
@@ -136,13 +147,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenShowcase }) => {
             />
 
             <Input
+              id="password"
+              name="password"
               label="Password"
               type="password"
               placeholder="••••••••"
+              autoComplete={isSignUp ? 'new-password' : 'current-password'}
+              enterKeyHint="done"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               leftIcon={<Lock className="w-4 h-4" />}
-              helperText={!isSignUp ? 'Default seed password: password123' : undefined}
               required
             />
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   SlidersHorizontal,
   FileDown,
@@ -10,11 +10,12 @@ import {
   Sunrise,
   Sun,
   Moon,
-  Utensils,
   Info,
+  Calendar,
+  Trash2,
 } from 'lucide-react';
 import { formatServingWindow } from '../../utils/timeFormat';
-import { getTodayDhaka, addDays } from '../../utils/dhakaDate';
+import { getTodayDhaka } from '../../utils/dhakaDate';
 import { clsx } from 'clsx';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../api/client';
@@ -36,11 +37,17 @@ import {
 } from '../../components/common';
 
 export const ManagerSettingsScreen: React.FC = () => {
-  const { activeMembership, token } = useAuth();
+  const { activeMembership, token, refreshUser } = useAuth();
   const [config, setConfig] = useState<DiningConfigDto | null>(null);
   const [activeCycle, setActiveCycle] = useState<ActiveCycleDto | null>(null);
   const [calculation, setCalculation] = useState<CalculationPreviewDto | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+
+  // SETUP lifecycle actions
+  const [setupStartDate, setSetupStartDate] = useState('');
+  const [isUpdatingStartDate, setIsUpdatingStartDate] = useState(false);
+  const [isCancelMessModalOpen, setIsCancelMessModalOpen] = useState(false);
+  const [isCancellingMess, setIsCancellingMess] = useState(false);
 
   // Editable config state
   const [sessionsConfig, setSessionsConfig] = useState<
@@ -54,16 +61,6 @@ export const ManagerSettingsScreen: React.FC = () => {
     }>
   >([]);
   const [isSavingConfig, setIsSavingConfig] = useState(false);
-
-  // Manager Override Modal state
-  const [isOverrideModalOpen, setIsOverrideModalOpen] = useState(false);
-  const [overrideMemberId, setOverrideMemberId] = useState('');
-  const [overrideSession, setOverrideSession] = useState<MealSession>('LUNCH');
-  const [overrideStatus, setOverrideStatus] = useState<'ON' | 'OFF'>('ON');
-  const [overrideDateChoice, setOverrideDateChoice] = useState<'TODAY' | 'TOMORROW' | 'CUSTOM'>('TODAY');
-  const [overrideCustomDate, setOverrideCustomDate] = useState(getTodayDhaka());
-  const [isOverriding, setIsOverriding] = useState(false);
-  const [messMembers, setMessMembers] = useState<Array<{ id: string; userId: string; fullName: string; role: string }>>([]);
 
   // Pending settlements state
   const [pendingSettlements, setPendingSettlements] = useState<any[]>([]);
@@ -90,11 +87,7 @@ export const ManagerSettingsScreen: React.FC = () => {
     message: string;
   } | null>(null);
 
-  useEffect(() => {
-    fetchInitialData();
-  }, [activeMembership?.messId]);
-
-  const fetchInitialData = async () => {
+  const fetchInitialData = useCallback(async () => {
     if (!activeMembership?.messId) return;
     setIsLoading(true);
     try {
@@ -131,6 +124,7 @@ export const ManagerSettingsScreen: React.FC = () => {
         `/cycles/active?messId=${activeMembership.messId}`
       );
       setActiveCycle(cycleData);
+      setSetupStartDate(cycleData.startDate || '');
 
       // 3. Calculation preview
       const calcData = await api.get<CalculationPreviewDto>(
@@ -138,16 +132,7 @@ export const ManagerSettingsScreen: React.FC = () => {
       );
       setCalculation(calcData);
 
-      // 4. Mess Members (for override modal)
-      try {
-        const membersData = await api.get<any[]>(`/messes/${activeMembership.messId}/members`);
-        setMessMembers(membersData);
-        if (membersData.length > 0) {
-          setOverrideMemberId(membersData[0].id || membersData[0].userId);
-        }
-      } catch {}
-
-      // 5. Pending Settlements
+      // 4. Pending Settlements
       try {
         const settlements = await api.get<any[]>(`/calculations/pending-settlements?messId=${activeMembership.messId}`);
         setPendingSettlements(settlements);
@@ -160,6 +145,58 @@ export const ManagerSettingsScreen: React.FC = () => {
       });
     } finally {
       setIsLoading(false);
+    }
+  }, [activeMembership?.messId]);
+
+  useEffect(() => {
+    fetchInitialData();
+  }, [fetchInitialData]);
+
+  const messPhase = activeCycle?.messPhase ?? activeMembership?.messPhase ?? 'ACTIVE';
+  const isOwner = activeMembership?.role === 'OWNER' || activeMembership?.role === 'PRIMARY_MANAGER';
+  const isSetup = messPhase === 'SETUP';
+  const isPassive = messPhase === 'PASSIVE';
+
+  const handleUpdateStartDate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeMembership?.messId || !setupStartDate) return;
+    setIsUpdatingStartDate(true);
+    setFeedback(null);
+    try {
+      await api.put(`/messes/${activeMembership.messId}/start-date`, {
+        startDate: setupStartDate,
+      });
+      setFeedback({
+        type: 'success',
+        message: `Mess start date updated to ${setupStartDate}.`,
+      });
+      await refreshUser();
+      await fetchInitialData();
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        message: err.message || 'Failed to update start date.',
+      });
+    } finally {
+      setIsUpdatingStartDate(false);
+    }
+  };
+
+  const handleCancelSetupMess = async () => {
+    if (!activeMembership?.messId) return;
+    setIsCancellingMess(true);
+    setFeedback(null);
+    try {
+      await api.delete(`/messes/${activeMembership.messId}`);
+      setIsCancelMessModalOpen(false);
+      await refreshUser();
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        message: err.message || 'Failed to cancel mess.',
+      });
+    } finally {
+      setIsCancellingMess(false);
     }
   };
 
@@ -208,43 +245,6 @@ export const ManagerSettingsScreen: React.FC = () => {
       });
     } finally {
       setIsSavingConfig(false);
-    }
-  };
-
-  const handleManagerOverride = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!overrideMemberId) return;
-    setIsOverriding(true);
-    setFeedback(null);
-    try {
-      let effectiveFrom: string;
-      if (overrideDateChoice === 'TODAY') {
-        effectiveFrom = getTodayDhaka();
-      } else if (overrideDateChoice === 'TOMORROW') {
-        effectiveFrom = addDays(getTodayDhaka(), 1);
-      } else {
-        effectiveFrom = overrideCustomDate;
-      }
-
-      await api.post('/meals/override', {
-        memberId: overrideMemberId,
-        session: overrideSession,
-        status: overrideStatus,
-        effectiveFrom,
-      });
-
-      setFeedback({
-        type: 'success',
-        message: `Successfully set ${overrideSession} to ${overrideStatus} starting ${effectiveFrom}.`,
-      });
-      setIsOverrideModalOpen(false);
-    } catch (err: any) {
-      setFeedback({
-        type: 'error',
-        message: err.message || 'Failed to override member meal.',
-      });
-    } finally {
-      setIsOverriding(false);
     }
   };
 
@@ -407,16 +407,6 @@ export const ManagerSettingsScreen: React.FC = () => {
           <Button
             variant="outline"
             size="sm"
-            onClick={() => setIsOverrideModalOpen(true)}
-            className="border-terracotta text-terracotta hover:bg-terracotta-container/20 shadow-subtle"
-          >
-            <Utensils className="w-4 h-4 mr-1.5" />
-            Override Member Meal
-          </Button>
-
-          <Button
-            variant="outline"
-            size="sm"
             onClick={fetchInitialData}
             isLoading={isLoading}
           >
@@ -434,6 +424,79 @@ export const ManagerSettingsScreen: React.FC = () => {
         >
           {feedback.message}
         </Alert>
+      )}
+
+      {/* Mess Phase Banner */}
+      <div className={clsx(
+        'rounded-card border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-subtle',
+        isSetup
+          ? 'bg-amber-50 border-amber-200'
+          : isPassive
+          ? 'bg-slate-100 border-slate-300'
+          : 'bg-emerald-50/70 border-emerald-200'
+      )}>
+        <div className="flex items-start gap-3">
+          <div className={clsx(
+            'w-9 h-9 rounded-xl flex items-center justify-center shrink-0',
+            isSetup ? 'bg-amber-100 text-amber-800' : isPassive ? 'bg-slate-200 text-slate-700' : 'bg-emerald-100 text-emerald-700'
+          )}>
+            {isPassive ? <Lock className="w-4 h-4" /> : <Calendar className="w-4 h-4" />}
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-extrabold uppercase tracking-wider text-slate-deep">
+                Mess Lifecycle Phase: {messPhase}
+              </span>
+              <Badge variant={isSetup ? 'warning' : isPassive ? 'neutral' : 'success'} size="sm">
+                {messPhase}
+              </Badge>
+            </div>
+            <p className="text-xs text-slate-muted mt-0.5">
+              {isSetup && `Dining starts ${activeCycle?.startDate || 'soon'}. Session weights, enabled meals, start date, 2nd manager nomination, and Chef assignments are open.`}
+              {messPhase === 'ACTIVE' && `Term runs ${activeCycle?.startDate} to ${activeCycle?.scheduledEndDate}. Session weights and enabled meals are locked; cutoff times and pause days remain editable.`}
+              {isPassive && `Term ended on ${activeCycle?.scheduledEndDate}. All mutations are closed; pending settlements remain manageable.`}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* SETUP-Only Owner Controls: Edit Start Date & Cancel Mess */}
+      {isSetup && isOwner && (
+        <Card className="p-5 border border-amber-200 bg-amber-50/40 shadow-subtle">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+            <form onSubmit={handleUpdateStartDate} className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3 flex-1">
+              <div className="flex-1 max-w-xs">
+                <label className="block text-xs font-bold text-slate-deep mb-1">
+                  Scheduled Start Date (SETUP Only)
+                </label>
+                <Input
+                  type="date"
+                  min={getTodayDhaka()}
+                  value={setupStartDate}
+                  onChange={(e) => setSetupStartDate(e.target.value)}
+                  required
+                />
+              </div>
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                isLoading={isUpdatingStartDate}
+              >
+                Update Start Date
+              </Button>
+            </form>
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              onClick={() => setIsCancelMessModalOpen(true)}
+            >
+              <Trash2 className="w-3.5 h-3.5 mr-1.5" />
+              Cancel Mess (SETUP)
+            </Button>
+          </div>
+        </Card>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -455,6 +518,7 @@ export const ManagerSettingsScreen: React.FC = () => {
                   variant="primary"
                   size="sm"
                   isLoading={isSavingConfig}
+                  disabled={isPassive}
                   className="shadow-level1"
                 >
                   <Save className="w-4 h-4 mr-1.5" />
@@ -470,7 +534,7 @@ export const ManagerSettingsScreen: React.FC = () => {
                     Sticky Meal State Policy
                   </h4>
                   <p className="text-xs text-slate-muted mt-0.5 leading-relaxed">
-                    Meal state is sticky per member and session (BREAKFAST, LUNCH, DINNER independently). When a member turns a meal ON or OFF, it stays in that state for all following days until changed. Cutoff times determine when members can alter today's meal; toggles after cutoff automatically apply starting tomorrow. Managers can override member meals at any time.
+                    Meal state is sticky per member and session (BREAKFAST, LUNCH, DINNER independently). When a member turns a meal ON or OFF, it stays in that state for all following days until changed. Cutoff times determine when members can alter today's meal; toggles after cutoff automatically apply starting tomorrow. Members control only their own meals; managers cannot alter another member's meal status.
                   </p>
                 </div>
               </div>
@@ -550,6 +614,7 @@ export const ManagerSettingsScreen: React.FC = () => {
                           </span>
                           <ToggleSwitch
                             checked={sc.isEnabled}
+                            disabled={!isSetup}
                             onChange={(checked) => {
                               const updated = [...sessionsConfig];
                               updated[idx].isEnabled = checked;
@@ -613,7 +678,7 @@ export const ManagerSettingsScreen: React.FC = () => {
 
                         <div>
                           <label className="block text-[11px] font-bold text-slate-muted mb-1">
-                            Unit Multiplier
+                            Unit Multiplier {!isSetup && '(Locked)'}
                           </label>
                           <Input
                             type="number"
@@ -621,7 +686,7 @@ export const ManagerSettingsScreen: React.FC = () => {
                             min="0.1"
                             max="3.0"
                             value={sc.unitValue}
-                            disabled={!sc.isEnabled}
+                            disabled={!sc.isEnabled || !isSetup}
                             onChange={(e) => {
                               const updated = [...sessionsConfig];
                               updated[idx].unitValue = e.target.value;
@@ -744,6 +809,7 @@ export const ManagerSettingsScreen: React.FC = () => {
                 variant="outline"
                 size="sm"
                 onClick={() => setIsPauseModalOpen(true)}
+                disabled={messPhase !== 'ACTIVE'}
                 className="w-full"
               >
                 <PauseCircle className="w-4 h-4 mr-1.5 text-terracotta" />
@@ -754,6 +820,7 @@ export const ManagerSettingsScreen: React.FC = () => {
                 variant="primary"
                 size="sm"
                 onClick={() => setIsFinalizeModalOpen(true)}
+                disabled={isSetup || activeCycle?.status === 'COMPLETED'}
                 className="w-full shadow-level1"
               >
                 <Lock className="w-4 h-4 mr-1.5" />
@@ -1058,112 +1125,38 @@ export const ManagerSettingsScreen: React.FC = () => {
         </div>
       </Modal>
 
-      {/* Manager Meal Override Modal */}
+      {/* Cancel SETUP Mess Modal */}
       <Modal
-        isOpen={isOverrideModalOpen}
-        onClose={() => setIsOverrideModalOpen(false)}
-        title="Manager Meal Override"
-        description="Override a member's sticky meal status immediately or for future dates (Audited)"
+        isOpen={isCancelMessModalOpen}
+        onClose={() => !isCancellingMess && setIsCancelMessModalOpen(false)}
+        title="Cancel Mess in SETUP Phase?"
+        maxWidth="sm"
       >
-        <form onSubmit={handleManagerOverride} className="space-y-4">
-          <Select
-            label="Target Member"
-            value={overrideMemberId}
-            onChange={(e) => setOverrideMemberId(e.target.value)}
-            options={messMembers.map((m) => ({
-              value: m.id || m.userId,
-              label: `${m.fullName} (${m.role})`,
-            }))}
-          />
-
-          <Select
-            label="Meal Session"
-            value={overrideSession}
-            onChange={(e) => setOverrideSession(e.target.value as MealSession)}
-            options={[
-              { value: 'BREAKFAST', label: 'Breakfast' },
-              { value: 'LUNCH', label: 'Lunch' },
-              { value: 'DINNER', label: 'Dinner' },
-            ]}
-          />
-
-          <Select
-            label="Override Status"
-            value={overrideStatus}
-            onChange={(e) => setOverrideStatus(e.target.value as 'ON' | 'OFF')}
-            options={[
-              { value: 'ON', label: 'ON (Allocate Meal)' },
-              { value: 'OFF', label: 'OFF (Cancel Meal)' },
-            ]}
-          />
-
-          <div>
-            <label className="block text-xs font-bold text-slate-deep mb-1">
-              Effective Starting From
-            </label>
-            <div className="grid grid-cols-3 gap-2 mb-2">
-              <button
-                type="button"
-                onClick={() => setOverrideDateChoice('TODAY')}
-                className={`py-2 text-xs font-bold rounded-lg border transition-all ${
-                  overrideDateChoice === 'TODAY'
-                    ? 'bg-terracotta text-white border-terracotta shadow-subtle'
-                    : 'bg-white text-slate-deep border-slate-border hover:bg-slate-50'
-                }`}
-              >
-                Today
-              </button>
-              <button
-                type="button"
-                onClick={() => setOverrideDateChoice('TOMORROW')}
-                className={`py-2 text-xs font-bold rounded-lg border transition-all ${
-                  overrideDateChoice === 'TOMORROW'
-                    ? 'bg-terracotta text-white border-terracotta shadow-subtle'
-                    : 'bg-white text-slate-deep border-slate-border hover:bg-slate-50'
-                }`}
-              >
-                Tomorrow
-              </button>
-              <button
-                type="button"
-                onClick={() => setOverrideDateChoice('CUSTOM')}
-                className={`py-2 text-xs font-bold rounded-lg border transition-all ${
-                  overrideDateChoice === 'CUSTOM'
-                    ? 'bg-terracotta text-white border-terracotta shadow-subtle'
-                    : 'bg-white text-slate-deep border-slate-border hover:bg-slate-50'
-                }`}
-              >
-                Specific Date
-              </button>
-            </div>
-            {overrideDateChoice === 'CUSTOM' && (
-              <Input
-                type="date"
-                value={overrideCustomDate}
-                onChange={(e) => setOverrideCustomDate(e.target.value)}
-              />
-            )}
-          </div>
-
-          <div className="pt-3 border-t border-slate-border flex items-center justify-end gap-2">
+        <div className="space-y-4">
+          <Alert type="warning" title="Permanent Cancellation">
+            Cancelling removes all memberships before dining begins. This is only allowed when zero deposits have been approved.
+          </Alert>
+          <div className="flex items-center justify-end gap-3 pt-2">
             <Button
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => setIsOverrideModalOpen(false)}
+              onClick={() => setIsCancelMessModalOpen(false)}
+              disabled={isCancellingMess}
             >
-              Cancel
+              Keep Mess
             </Button>
             <Button
-              type="submit"
-              variant="primary"
+              type="button"
+              variant="danger"
               size="sm"
-              isLoading={isOverriding}
+              onClick={handleCancelSetupMess}
+              isLoading={isCancellingMess}
             >
-              Save Override
+              Confirm Cancel Mess
             </Button>
           </div>
-        </form>
+        </div>
       </Modal>
     </div>
   );

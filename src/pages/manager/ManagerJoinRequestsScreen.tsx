@@ -18,6 +18,7 @@ export const ManagerJoinRequestsScreen: React.FC = () => {
   const [reviewingId, setReviewingId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [rejectNotes, setRejectNotes] = useState<Record<string, string>>({});
+  const [selectedRoles, setSelectedRoles] = useState<Record<string, 'MEMBER' | 'CHEF'>>({});
   const [copied, setCopied] = useState(false);
 
   const fetchRequests = useCallback(async () => {
@@ -42,6 +43,7 @@ export const ManagerJoinRequestsScreen: React.FC = () => {
       await api.post(`/meals/${mealId}/join-requests/${requestId}/review`, {
         approved,
         notes: approved ? null : (rejectNotes[requestId] || null),
+        role: approved ? (selectedRoles[requestId] || 'MEMBER') : null,
       });
       await fetchRequests();
       setExpandedId(null);
@@ -203,7 +205,33 @@ export const ManagerJoinRequestsScreen: React.FC = () => {
 
             {/* Pending Actions */}
             {isPending && (
-              <div className="space-y-2">
+              <div className="space-y-2.5">
+                {/* Role Selection on Approval */}
+                <div>
+                  <label className="block text-xs font-semibold text-slate-muted mb-1">
+                    Assign Role on Approval
+                  </label>
+                  <div className="flex gap-2">
+                    {(['MEMBER', 'CHEF'] as const).map((r) => {
+                      const active = (selectedRoles[req.id] || 'MEMBER') === r;
+                      return (
+                        <button
+                          key={r}
+                          type="button"
+                          onClick={() => setSelectedRoles(prev => ({ ...prev, [req.id]: r }))}
+                          className={`px-3 py-1.5 rounded-button text-xs font-bold border transition-all ${
+                            active
+                              ? 'bg-terracotta text-white border-terracotta shadow-subtle'
+                              : 'bg-white text-slate-deep border-slate-border hover:bg-slate-100'
+                          }`}
+                        >
+                          {r === 'MEMBER' ? 'Member (Diner)' : 'Chef (Kitchen Staff)'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {/* Reject Note */}
                 <div>
                   <label className="block text-xs font-semibold text-slate-muted mb-1">

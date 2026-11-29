@@ -864,14 +864,14 @@ export const ManagerDepositScreen: React.FC = () => {
                         <span className="block text-[11px] text-slate-muted">Room {dep.roomNumber || 'N/A'}</span>
                       </div>
                     </div>
-                    <Badge
-                      variant={dep.status === 'APPROVED' ? 'success' : 'error'}
-                      size="sm"
-                    >
-                      {dep.status === 'APPROVED' && <CheckCircle2 className="w-3 h-3 mr-1 inline" />}
-                      {dep.status === 'REJECTED' && <XCircle className="w-3 h-3 mr-1 inline" />}
-                      {dep.status}
-                    </Badge>
+                      <Badge
+                        variant={dep.status === 'APPROVED' ? 'success' : 'error'}
+                        size="sm"
+                      >
+                        {dep.status === 'APPROVED' && <CheckCircle2 className="w-3 h-3 mr-1 inline" />}
+                        {dep.status === 'REJECTED' && <XCircle className="w-3 h-3 mr-1 inline" />}
+                        {dep.status}
+                      </Badge>
                   </div>
 
                   <div className="flex items-center justify-between bg-canvas-tint/70 p-2.5 rounded-lg border border-slate-border/50">
@@ -880,12 +880,16 @@ export const ManagerDepositScreen: React.FC = () => {
                       <span
                         className={clsx(
                           'font-display font-extrabold text-base',
-                          dep.status === 'APPROVED'
+                          dep.amount < 0
+                            ? 'text-rose-700'
+                            : dep.status === 'APPROVED'
                             ? 'text-emerald-700'
                             : 'text-slate-400 line-through'
                         )}
                       >
-                        +৳{dep.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                        {dep.amount < 0
+                          ? `-৳${Math.abs(dep.amount).toLocaleString('en-US', { minimumFractionDigits: 2 })}`
+                          : `+৳${dep.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}`}
                       </span>
                     </div>
                     <div className="text-right">
@@ -929,15 +933,15 @@ export const ManagerDepositScreen: React.FC = () => {
                     </div>
                   )}
 
-                  <div className="pt-1 border-t border-slate-border/50">
+                  <div className="pt-1 border-t border-slate-border/50 flex items-center gap-2">
                     <Button
                       variant="outline"
                       size="sm"
                       onClick={() => setSelectedDetailsDeposit(dep)}
-                      className="w-full min-h-[40px] text-xs justify-center"
+                      className="flex-1 min-h-[40px] text-xs justify-center"
                     >
                       <Eye className="w-3.5 h-3.5 mr-1.5 text-slate-500" />
-                      View Deposit Receipt
+                      View Receipt
                     </Button>
                   </div>
                 </div>
@@ -1060,25 +1064,29 @@ export const ManagerDepositScreen: React.FC = () => {
                         <span
                           className={clsx(
                             'font-display font-extrabold text-sm',
-                            dep.status === 'APPROVED'
+                            dep.amount < 0
+                              ? 'text-rose-700'
+                              : dep.status === 'APPROVED'
                               ? 'text-emerald-700'
                               : 'text-slate-400 line-through'
                           )}
                         >
-                          +৳{dep.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                          {dep.amount < 0
+                            ? `-৳${Math.abs(dep.amount).toLocaleString('en-US', { minimumFractionDigits: 2 })}`
+                            : `+৳${dep.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}`}
                         </span>
                       </td>
 
                       {/* Status Badge */}
                       <td className="p-3 whitespace-nowrap">
-                        <Badge
-                          variant={dep.status === 'APPROVED' ? 'success' : 'error'}
-                          size="sm"
-                        >
-                          {dep.status === 'APPROVED' && <CheckCircle2 className="w-3 h-3 mr-1 inline" />}
-                          {dep.status === 'REJECTED' && <XCircle className="w-3 h-3 mr-1 inline" />}
-                          {dep.status}
-                        </Badge>
+                          <Badge
+                            variant={dep.status === 'APPROVED' ? 'success' : 'error'}
+                            size="sm"
+                          >
+                            {dep.status === 'APPROVED' && <CheckCircle2 className="w-3 h-3 mr-1 inline" />}
+                            {dep.status === 'REJECTED' && <XCircle className="w-3 h-3 mr-1 inline" />}
+                            {dep.status}
+                          </Badge>
                       </td>
 
                       {/* Audit Trail & Notes */}
@@ -1099,17 +1107,19 @@ export const ManagerDepositScreen: React.FC = () => {
                         )}
                       </td>
 
-                      {/* Actions: Strictly Read-Only (Receipt) */}
+                      {/* Actions */}
                       <td className="p-3 text-right whitespace-nowrap">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setSelectedDetailsDeposit(dep)}
-                          className="text-slate-600 hover:text-slate-deep text-xs px-2.5 py-1"
-                        >
-                          <Eye className="w-3.5 h-3.5 mr-1 text-slate-400" />
-                          Receipt
-                        </Button>
+                        <div className="flex items-center justify-end gap-1.5">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setSelectedDetailsDeposit(dep)}
+                            className="text-slate-600 hover:text-slate-deep text-xs px-2.5 py-1"
+                          >
+                            <Eye className="w-3.5 h-3.5 mr-1 text-slate-400" />
+                            Receipt
+                          </Button>
+                        </div>
                       </td>
                     </tr>
                   ))
