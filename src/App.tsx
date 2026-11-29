@@ -1,4 +1,12 @@
 import React, { useState, useEffect } from 'react';
+import {
+  BrowserRouter,
+  Routes,
+  Route,
+  Navigate,
+  useNavigate,
+  useLocation,
+} from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AuthScreen } from './pages/auth/AuthScreen';
 import { ProfileSetupScreen } from './pages/onboarding/ProfileSetupScreen';
@@ -27,43 +35,38 @@ import { ChefScreen } from './pages/chef/ChefScreen';
 import { ComponentShowcase } from './pages/dev/ComponentShowcase';
 import { Utensils } from 'lucide-react';
 
-// ─── Onboarding flow sub-screens ───────────────────────────────────────────
-type OnboardingFlow = 'welcome' | 'create-meal' | 'join-meal' | 'join-pending';
+const STUDENT_TABS: StudentTab[] = ['home', 'calendar', 'account', 'menu'];
+const MANAGER_TABS: ManagerTab[] = [
+  'dashboard',
+  'expenses',
+  'deposits',
+  'members',
+  'join-requests',
+  'menu-planner',
+  'settings',
+];
 
-// ─── Main App Content ───────────────────────────────────────────────────────
 const AppContent: React.FC = () => {
   const { user, activeMembership, pendingJoinRequest, isLoading, logout, refreshUser } = useAuth();
-
-  const [studentTab, setStudentTab] = useState<StudentTab>('home');
-  const [managerTab, setManagerTab] = useState<ManagerTab>('dashboard');
-  const [portalMode, setPortalMode] = useState<'STUDENT' | 'MANAGER' | 'CHEF'>('STUDENT');
-  const [showShowcase, setShowShowcase] = useState(false);
+  const navigate = useNavigate();
+  const location = useLocation();
   const [openDepositModalOnAccount, setOpenDepositModalOnAccount] = useState(false);
-  const [onboardingFlow, setOnboardingFlow] = useState<OnboardingFlow>('welcome');
 
-  // Helper: determine if user is manager/owner
   const role = activeMembership?.role;
-  const isManager =
-    role === 'PRIMARY_MANAGER' || role === 'MANAGER' || role === 'OWNER';
+  const isManager = role === 'PRIMARY_MANAGER' || role === 'MANAGER' || role === 'OWNER';
   const isChef = role === 'CHEF';
 
-  // Auto-detect default portal mode on login
-  useEffect(() => {
-    if (isChef) {
-      setPortalMode('CHEF');
-    } else if (isManager) {
-      setPortalMode('MANAGER');
-    } else {
-      setPortalMode('STUDENT');
-    }
-  }, [role, isChef, isManager]);
+  const defaultPortalPath = isChef
+    ? '/chef'
+    : isManager
+    ? '/manager/dashboard'
+    : '/student/home';
 
-  // Reset onboarding flow when pending request is cleared externally
   useEffect(() => {
-    if (!pendingJoinRequest && onboardingFlow === 'join-pending') {
-      setOnboardingFlow('welcome');
+    if (!location.pathname.startsWith('/student/account')) {
+      setOpenDepositModalOnAccount(false);
     }
-  }, [pendingJoinRequest]);
+  }, [location.pathname]);
 
   // ─── Loading Splash ───
   if (isLoading) {
@@ -78,159 +81,226 @@ const AppContent: React.FC = () => {
     );
   }
 
-  // ─── Gate 1: Not logged in → Auth ───
+  // ─── Gate 1: Not logged in ───
   if (!user) {
     return (
       <div className="page-fade-in">
-        <AuthScreen onOpenShowcase={() => setShowShowcase(true)} />
+        <Routes>
+          <Route
+            path="/login"
+            element={<AuthScreen onOpenShowcase={() => navigate('/showcase')} />}
+          />
+          <Route
+            path="/showcase"
+            element={<ComponentShowcase onBack={() => navigate('/login')} />}
+          />
+          <Route path="*" element={<Navigate to="/login" replace />} />
+        </Routes>
       </div>
     );
   }
 
-  if (showShowcase) {
-    return <div className="page-fade-in"><ComponentShowcase onBack={() => setShowShowcase(false)} /></div>;
-  }
-
-  // ─── Gate 2: Profile not complete → Profile Setup ───
+  // ─── Gate 2: Profile not complete ───
   const isProfileComplete = Boolean(
     user?.isProfileComplete ||
-    (user as any)?.profileComplete ||
-    (user?.roomNumber && user.roomNumber.trim().length > 0)
+      (user as any)?.profileComplete ||
+      (user?.roomNumber && user.roomNumber.trim().length > 0)
   );
 
   if (!isProfileComplete) {
     return (
       <div className="page-fade-in">
-        <ProfileSetupScreen onComplete={refreshUser} />
+        <Routes>
+          <Route
+            path="/setup-profile"
+            element={<ProfileSetupScreen onComplete={refreshUser} />}
+          />
+          <Route path="*" element={<Navigate to="/setup-profile" replace />} />
+        </Routes>
       </div>
     );
   }
 
-  // ─── Gate 3: Chef Portal ───
-  if (portalMode === 'CHEF' && activeMembership) {
-    return (
-      <div className="page-fade-in">
-        <ChefScreen
-          onSwitchToManagerView={isManager ? () => setPortalMode('MANAGER') : undefined}
-          onSwitchToStudentView={isManager ? () => setPortalMode('STUDENT') : undefined}
-          onOpenShowcase={() => setShowShowcase(true)}
-        />
-      </div>
-    );
-  }
-
-  // ─── Gate 4: Manager Portal ───
-  if (portalMode === 'MANAGER' && isManager && activeMembership) {
-    return (
-      <div className="page-fade-in">
-        <ManagerLayout
-          currentTab={managerTab}
-          onTabChange={setManagerTab}
-          onSwitchToStudentView={() => setPortalMode('STUDENT')}
-          onSwitchToChefView={() => setPortalMode('CHEF')}
-          onOpenShowcase={() => setShowShowcase(true)}
-        >
-          {managerTab === 'dashboard' && (
-            <ManagerDashboardScreen
-              onNavigateTab={setManagerTab}
-              onSwitchToChefView={() => setPortalMode('CHEF')}
-            />
-          )}
-          {managerTab === 'expenses' && <ManagerExpenseScreen />}
-          {managerTab === 'deposits' && <ManagerDepositScreen />}
-          {managerTab === 'members' && <ManagerMemberScreen />}
-          {managerTab === 'join-requests' && <ManagerJoinRequestsScreen />}
-          {managerTab === 'menu-planner' && <ManagerMenuPlannerScreen />}
-          {managerTab === 'settings' && <ManagerSettingsScreen />}
-        </ManagerLayout>
-      </div>
-    );
-  }
-
-  // ─── Gate 5: Active meal membership → Student Portal ───
+  // ─── Gate 3: Active meal membership → Role-based URL Portals ───
   if (activeMembership) {
+    const pathSegments = location.pathname.split('/').filter(Boolean);
+    const currentStudentTab: StudentTab =
+      pathSegments[0] === 'student' && STUDENT_TABS.includes(pathSegments[1] as StudentTab)
+        ? (pathSegments[1] as StudentTab)
+        : 'home';
+    const currentManagerTab: ManagerTab =
+      pathSegments[0] === 'manager' && MANAGER_TABS.includes(pathSegments[1] as ManagerTab)
+        ? (pathSegments[1] as ManagerTab)
+        : 'dashboard';
+
+    const handleStudentTabChange = (tab: StudentTab) => {
+      if (tab !== 'account') setOpenDepositModalOnAccount(false);
+      navigate(`/student/${tab}`);
+    };
+
+    const handleManagerTabChange = (tab: ManagerTab) => {
+      navigate(`/manager/${tab}`);
+    };
+
     return (
       <div className="page-fade-in">
-        <StudentLayout
-          currentTab={studentTab}
-          onTabChange={(tab) => {
-            if (tab !== 'account') setOpenDepositModalOnAccount(false);
-            setStudentTab(tab);
-          }}
-          onOpenShowcase={() => setShowShowcase(true)}
-          onSwitchToManagerView={isManager ? () => setPortalMode('MANAGER') : undefined}
-        >
-          {studentTab === 'home' && (
-            <StudentHomeScreen
-              onNavigateToCalendar={() => setStudentTab('calendar')}
-              onNavigateToAccount={() => {
-                setOpenDepositModalOnAccount(false);
-                setStudentTab('account');
-              }}
-              onOpenDepositModal={() => {
-                setOpenDepositModalOnAccount(true);
-                setStudentTab('account');
-              }}
+        <Routes>
+          <Route
+            path="/showcase"
+            element={<ComponentShowcase onBack={() => navigate(-1)} />}
+          />
+
+          {/* Chef Portal */}
+          {(isChef || isManager) && (
+            <Route
+              path="/chef"
+              element={
+                <ChefScreen
+                  onSwitchToManagerView={isManager ? () => navigate('/manager/dashboard') : undefined}
+                  onSwitchToStudentView={isManager ? () => navigate('/student/home') : undefined}
+                  onOpenShowcase={() => navigate('/showcase')}
+                />
+              }
             />
           )}
-          {studentTab === 'calendar' && <StudentCalendarScreen />}
-          {studentTab === 'account' && (
-            <StudentAccountScreen initialOpenDepositModal={openDepositModalOnAccount} />
+
+          {/* Manager Portal */}
+          {isManager && (
+            <Route
+              path="/manager/:tab"
+              element={
+                <ManagerLayout
+                  currentTab={currentManagerTab}
+                  onTabChange={handleManagerTabChange}
+                  onSwitchToStudentView={() => navigate('/student/home')}
+                  onSwitchToChefView={() => navigate('/chef')}
+                  onOpenShowcase={() => navigate('/showcase')}
+                >
+                  {currentManagerTab === 'dashboard' && (
+                    <ManagerDashboardScreen
+                      onNavigateTab={handleManagerTabChange}
+                      onSwitchToChefView={() => navigate('/chef')}
+                    />
+                  )}
+                  {currentManagerTab === 'expenses' && <ManagerExpenseScreen />}
+                  {currentManagerTab === 'deposits' && <ManagerDepositScreen />}
+                  {currentManagerTab === 'members' && <ManagerMemberScreen />}
+                  {currentManagerTab === 'join-requests' && <ManagerJoinRequestsScreen />}
+                  {currentManagerTab === 'menu-planner' && <ManagerMenuPlannerScreen />}
+                  {currentManagerTab === 'settings' && <ManagerSettingsScreen />}
+                </ManagerLayout>
+              }
+            />
           )}
-          {studentTab === 'menu' && (
-            <StudentMenuScreen onNavigateToCalendar={() => setStudentTab('calendar')} />
+          {isManager && (
+            <Route path="/manager" element={<Navigate to="/manager/dashboard" replace />} />
           )}
-        </StudentLayout>
+
+          {/* Student / Member Portal */}
+          <Route
+            path="/student/:tab"
+            element={
+              <StudentLayout
+                currentTab={currentStudentTab}
+                onTabChange={handleStudentTabChange}
+                onOpenShowcase={() => navigate('/showcase')}
+                onSwitchToManagerView={isManager ? () => navigate('/manager/dashboard') : undefined}
+              >
+                {currentStudentTab === 'home' && (
+                  <StudentHomeScreen
+                    onNavigateToCalendar={() => navigate('/student/calendar')}
+                    onNavigateToAccount={() => {
+                      setOpenDepositModalOnAccount(false);
+                      navigate('/student/account');
+                    }}
+                    onOpenDepositModal={() => {
+                      setOpenDepositModalOnAccount(true);
+                      navigate('/student/account');
+                    }}
+                  />
+                )}
+                {currentStudentTab === 'calendar' && <StudentCalendarScreen />}
+                {currentStudentTab === 'account' && (
+                  <StudentAccountScreen initialOpenDepositModal={openDepositModalOnAccount} />
+                )}
+                {currentStudentTab === 'menu' && (
+                  <StudentMenuScreen onNavigateToCalendar={() => navigate('/student/calendar')} />
+                )}
+              </StudentLayout>
+            }
+          />
+          <Route path="/student" element={<Navigate to="/student/home" replace />} />
+
+          {/* Default & fallback */}
+          <Route path="*" element={<Navigate to={defaultPortalPath} replace />} />
+        </Routes>
       </div>
     );
   }
 
-  // ─── Gate 6: Pending join request ───
-  if (pendingJoinRequest || onboardingFlow === 'join-pending') {
+  // ─── Gate 4: Pending join request ───
+  if (pendingJoinRequest) {
     return (
       <div className="page-fade-in">
-        <JoinPendingScreen
-          onTryAnotherMeal={() => setOnboardingFlow('welcome')}
-          onLogout={logout}
-        />
+        <Routes>
+          <Route
+            path="/join-pending"
+            element={
+              <JoinPendingScreen
+                onTryAnotherMeal={() => navigate('/welcome')}
+                onLogout={logout}
+              />
+            }
+          />
+          <Route path="*" element={<Navigate to="/join-pending" replace />} />
+        </Routes>
       </div>
     );
   }
 
-  // ─── Gate 7: No meal yet → Onboarding Flows ───
-  if (onboardingFlow === 'create-meal') {
-    return (
-      <div className="page-fade-in">
-        <CreateMealFlow
-          onBack={() => setOnboardingFlow('welcome')}
-          onCreated={() => {
-            // refreshUser already called in CreateMealFlow after success
-            // activeMembership will be set which gates to Student Portal
-          }}
-        />
-      </div>
-    );
-  }
-
-  if (onboardingFlow === 'join-meal') {
-    return (
-      <div className="page-fade-in">
-        <JoinMealFlow
-          onBack={() => setOnboardingFlow('welcome')}
-          onRequestSubmitted={() => setOnboardingFlow('join-pending')}
-        />
-      </div>
-    );
-  }
-
-  // Default → Welcome Screen
+  // ─── Gate 5: No meal yet → Onboarding Flows ───
   return (
     <div className="page-fade-in">
-      <WelcomeScreen
-        onCreateMeal={() => setOnboardingFlow('create-meal')}
-        onJoinMeal={() => setOnboardingFlow('join-meal')}
-        onLogout={logout}
-      />
+      <Routes>
+        <Route
+          path="/welcome"
+          element={
+            <WelcomeScreen
+              onCreateMeal={() => navigate('/create-mess')}
+              onJoinMeal={() => navigate('/join-mess')}
+              onLogout={logout}
+            />
+          }
+        />
+        <Route
+          path="/create-mess"
+          element={
+            <CreateMealFlow
+              onBack={() => navigate('/welcome')}
+              onCreated={() => navigate('/manager/dashboard')}
+            />
+          }
+        />
+        <Route
+          path="/join-mess"
+          element={
+            <JoinMealFlow
+              onBack={() => navigate('/welcome')}
+              onRequestSubmitted={() => navigate('/join-pending')}
+            />
+          }
+        />
+        <Route
+          path="/join-pending"
+          element={
+            <JoinPendingScreen
+              onTryAnotherMeal={() => navigate('/welcome')}
+              onLogout={logout}
+            />
+          }
+        />
+        <Route path="*" element={<Navigate to="/welcome" replace />} />
+      </Routes>
     </div>
   );
 };
@@ -238,8 +308,10 @@ const AppContent: React.FC = () => {
 // ─── Root App ───────────────────────────────────────────────────────────────
 export default function App() {
   return (
-    <AuthProvider>
-      <AppContent />
-    </AuthProvider>
+    <BrowserRouter>
+      <AuthProvider>
+        <AppContent />
+      </AuthProvider>
+    </BrowserRouter>
   );
 }
